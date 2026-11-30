@@ -51,6 +51,13 @@ instalar_deps() {
   sha256sum "$DIR/package-lock.json" | cut -d' ' -f1 > "$DEPS_HASH"; chown "$APP_USER:$APP_USER" "$DEPS_HASH" 2>/dev/null
 }
 
+# ffmpeg es necesario para montar los videos; se instala una sola vez si falta (corre como root).
+if ! command -v ffmpeg >/dev/null 2>&1 && [ "$(id -u)" -eq 0 ]; then
+  echo "Instalando ffmpeg…"
+  (export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq ffmpeg) >/tmp/gd_ffmpeg.log 2>&1 \
+    && echo "ffmpeg instalado." && systemctl restart golddigger || echo "No se pudo instalar ffmpeg: $(tail -n 2 /tmp/gd_ffmpeg.log)"
+fi
+
 if [ -f "$BASE/data/.pausar_actualizaciones" ] && [ "$FORZAR" -eq 0 ]; then exit 0; fi
 
 ANTES="$(COMO git -C "$DIR" rev-parse HEAD 2>/dev/null)" || { estado "error" "$DIR no es un repositorio git."; exit 1; }
@@ -84,7 +91,7 @@ deps_ok || instalar_deps || regresar "No se pudieron instalar las dependencias: 
 # Pruebas antes de poner la versión en línea
 probar() {
   local f
-  for f in server/*.js public/assets/*.js; do "$NODE" --check "$f" || return 1; done
+  for f in server/*.js server/*/*.js public/assets/*.js; do "$NODE" --check "$f" || return 1; done
   "$NODE" --test
 }
 if ! (cd "$DIR" && COMO bash -c "$(declare -f probar); NODE='$NODE'; probar") >/tmp/gd_test.log 2>&1; then

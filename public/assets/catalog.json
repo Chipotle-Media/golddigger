@@ -212,7 +212,8 @@
   ],
   "limits": {
     "maxNodes": 24,
-    "maxExtras": 8
+    "maxExtras": 8,
+    "maxReferences": 3
   },
   "campaign": {
     "formats": [
@@ -236,6 +237,21 @@
     "statuses": [
       "active",
       "paused"
+    ],
+    "visualTypes": [
+      "Cinematográfico realista",
+      "Documental",
+      "Animación 3D",
+      "Ilustración 2D",
+      "Anime",
+      "Acuarela",
+      "Stop motion",
+      "Personalizado"
+    ],
+    "referenceKinds": [
+      "Personaje",
+      "Estilo",
+      "Escenario"
     ]
   },
   "providers": [

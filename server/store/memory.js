@@ -9,7 +9,7 @@ export function createMemoryStore() {
   let seq = 0;
   const id = () => ++seq;
   const now = () => new Date().toISOString();
-  const db = { users: [], workspaces: [], memberships: [], sessions: new Map(), channels: [], campaigns: [], workflows: [], integrations: [] };
+  const db = { users: [], workspaces: [], memberships: [], sessions: new Map(), channels: [], campaigns: [], workflows: [], integrations: [], productions: [], steps: [] };
   const clone = (x) => structuredClone(x);
   const publicUser = (u) => ({ id: u.id, email: u.email, name: u.name });
   const channelOut = (c) => {
@@ -33,7 +33,7 @@ export function createMemoryStore() {
       return row.id;
     });
     for (const { channel, ...c } of DEMO_CAMPAIGNS) {
-      db.campaigns.push({ id: id(), workspaceId, channelId: chIds[channel], isDemo: true, createdAt: now(), updatedAt: now(), ...clone(c) });
+      db.campaigns.push({ id: id(), workspaceId, channelId: chIds[channel], isDemo: true, visual: {}, createdAt: now(), updatedAt: now(), ...clone(c) });
     }
   }
 
@@ -191,10 +191,51 @@ export function createMemoryStore() {
       return channelOut(c);
     },
 
+    // ── Producción ──
+    async createProduction(ws, { campaignId, channelId, workflowVersion, nodes, topic = '', targetSeconds, settings = {}, costLimit, createdBy }) {
+      const p = { id: id(), workspaceId: ws, campaignId, channelId, workflowVersion, nodes: clone(nodes), topic, title: '', status: 'queued', targetSeconds,
+        settings: clone(settings), costLimit, costTotal: 0, currentStep: null, waitingReason: null, error: null, data: {}, youtubeVideoId: null,
+        createdBy, approvedBy: null, createdAt: now(), updatedAt: now(), startedAt: null, finishedAt: null };
+      db.productions.push(p);
+      nodes.forEach((n, i) => db.steps.push({ productionId: p.id, nodeId: n.id, position: i, name: n.name, type: n.type, tool: n.tool, status: 'pending',
+        attempts: 0, cost: 0, summary: null, error: null, startedAt: null, finishedAt: null }));
+      return this.getProduction(ws, p.id);
+    },
+    _prodOut(p) {
+      const steps = db.steps.filter((s) => s.productionId === p.id).sort((a, b) => a.position - b.position);
+      const { workspaceId, ...rest } = p;
+      return clone({ ...rest, workspaceId, createdByName: db.users.find((u) => u.id === p.createdBy)?.name || null,
+        campaignName: db.campaigns.find((c) => c.id === p.campaignId)?.name || null, channelName: db.channels.find((c) => c.id === p.channelId)?.name || null,
+        stepsDone: steps.filter((s) => s.status === 'done' || s.status === 'skipped').length, stepsTotal: steps.length,
+        steps: steps.map(({ productionId, ...st }) => st) });
+    },
+    async listProductions(ws, { limit = 50 } = {}) {
+      return db.productions.filter((p) => p.workspaceId === ws).sort((a, b) => b.id - a.id).slice(0, limit)
+        .map((p) => { const o = this._prodOut(p); delete o.data; delete o.nodes; delete o.steps; return o; });
+    },
+    async getProduction(ws, pid) { const p = db.productions.find((x) => x.workspaceId === ws && x.id === pid); return p ? this._prodOut(p) : null; },
+    async getProductionById(pid) { const p = db.productions.find((x) => x.id === pid); return p ? this._prodOut(p) : null; },
+    async listActiveProductions() { return db.productions.filter((p) => ['queued', 'running'].includes(p.status)).map((p) => p.id); },
+    async updateProduction(pid, patch) {
+      const p = db.productions.find((x) => x.id === pid);
+      if (!p) return;
+      for (const k of ['status', 'title', 'topic', 'currentStep', 'waitingReason', 'error', 'data', 'youtubeVideoId', 'approvedBy', 'startedAt', 'finishedAt', 'costLimit']) {
+        if (patch[k] !== undefined) p[k] = clone(patch[k]);
+      }
+      if (patch.costDelta) p.costTotal = Math.round((p.costTotal + patch.costDelta) * 10000) / 10000;
+      p.updatedAt = now();
+    },
+    async updateStep(pid, nodeId, patch) {
+      const st = db.steps.find((x) => x.productionId === pid && x.nodeId === nodeId);
+      if (!st) return;
+      for (const k of ['status', 'attempts', 'summary', 'error', 'startedAt', 'finishedAt']) if (patch[k] !== undefined) st[k] = patch[k];
+      if (patch.costDelta) st.cost = Math.round((st.cost + patch.costDelta) * 10000) / 10000;
+    },
+
     async listCampaigns(ws) { return db.campaigns.filter((c) => c.workspaceId === ws).map(campaignOut); },
     async getCampaign(ws, cId) { const c = db.campaigns.find((x) => x.workspaceId === ws && x.id === cId); return c ? campaignOut(c) : null; },
     async createCampaign(ws, data) {
-      const row = { id: id(), workspaceId: ws, metrics: {}, isDemo: false, createdAt: now(), updatedAt: now(), ...clone(data) };
+      const row = { id: id(), workspaceId: ws, metrics: {}, isDemo: false, visual: {}, createdAt: now(), updatedAt: now(), ...clone(data) };
       db.campaigns.push(row);
       return campaignOut(row);
     },

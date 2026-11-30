@@ -44,10 +44,10 @@ if ! command -v nginx >/dev/null; then
 fi
 
 # ── 2. Paquetes básicos (solo instala lo que falte) ──────────────────────────
-say "Instalando paquetes necesarios (git, nginx, certbot, curl)"
+say "Instalando paquetes necesarios (git, nginx, certbot, curl, ffmpeg)"
 export DEBIAN_FRONTEND=noninteractive
 need=()
-for pkg in git nginx certbot python3-certbot-nginx curl xz-utils; do
+for pkg in git nginx certbot python3-certbot-nginx curl xz-utils ffmpeg; do
   dpkg -s "$pkg" >/dev/null 2>&1 || need+=("$pkg")
 done
 if [ ${#need[@]} -gt 0 ]; then

@@ -35,7 +35,7 @@ export function createServer(options = {}) {
   const auth = options.auth?.user && options.auth?.pass ? options.auth : null;
   const startedAt = new Date().toISOString();
   const version = options.version || 'dev';
-  const api = createApi({ store, secureCookies: options.secureCookies, vault: options.vault || null, fetchImpl: options.fetchImpl || fetch, publicUrl: options.publicUrl || null });
+  const api = createApi({ store, secureCookies: options.secureCookies, vault: options.vault || null, fetchImpl: options.fetchImpl || fetch, publicUrl: options.publicUrl || null, engine: options.engine || null, dataDir: options.dataDir || null });
 
   const server = http.createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -57,7 +57,7 @@ export function createServer(options = {}) {
       if (store) {
         try { await store.health(); } catch { database = 'error'; }
       }
-      return json(database === 'error' ? 503 : 200, { status: database === 'error' ? 'degraded' : 'ok', app: 'golddigger', database, version, startedAt });
+      return json(database === 'error' ? 503 : 200, { status: database === 'error' ? 'degraded' : 'ok', app: 'golddigger', database, version, startedAt, ffmpeg: options.ffmpeg ?? null });
     }
 
     if (legalPages[pathname] && ['GET', 'HEAD'].includes(req.method)) {
@@ -143,7 +143,16 @@ async function main() {
     const { vaultFromEnv } = await import('./vault.js');
     vault = vaultFromEnv();
   }
-  const server = createServer({ store, auth, version, vault, publicUrl: process.env.GD_PUBLIC_URL || null, secureCookies: process.env.NODE_ENV === 'production' });
+  let engine = null, ffmpegOk = null, dir = null;
+  if (store && vault) {
+    const [{ createEngine }, { dataDir }, { hasFfmpeg }] = await Promise.all([import('./engine/runner.js'), import('./paths.js'), import('./engine/media.js')]);
+    ffmpegOk = await hasFfmpeg();
+    if (!ffmpegOk) console.warn('⚠ ffmpeg no está instalado: el montaje de video fallará hasta instalarlo.');
+    dir = dataDir();
+    engine = createEngine({ store, vault, dataDir: dir });
+    engine.resume().catch((e) => console.error('No se pudo retomar la producción:', e.message));
+  }
+  const server = createServer({ store, auth, version, vault, engine, dataDir: dir, ffmpeg: ffmpegOk, publicUrl: process.env.GD_PUBLIC_URL || null, secureCookies: process.env.NODE_ENV === 'production' });
 
   // Actualiza estadísticas de los canales de YouTube conectados cada 6 horas.
   if (store && server.connections) {

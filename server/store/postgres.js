@@ -7,12 +7,12 @@ const MIGRATIONS_DIR = new URL('../migrations/', import.meta.url);
 const CAMPAIGN_COLUMNS = {
   channelId: 'channel_id', name: 'name', niche: 'niche', references: '"references"', format: 'format', days: 'days', time: 'time',
   budgetMonthly: 'budget_monthly', maxPerPiece: 'max_per_piece', scriptTool: 'script_tool', clipsTool: 'clips_tool',
-  instructions: 'instructions', autoPublish: 'auto_publish', status: 'status', metrics: 'metrics'
+  instructions: 'instructions', autoPublish: 'auto_publish', status: 'status', metrics: 'metrics', visual: 'visual'
 };
 
 const CAMPAIGN_SELECT = `
   SELECT c.id, c.channel_id, c.name, c.niche, c."references", c.format, c.days, c.time, c.budget_monthly, c.max_per_piece,
-         c.script_tool, c.clips_tool, c.instructions, c.auto_publish, c.status, c.metrics, c.is_demo, c.created_at, c.updated_at,
+         c.script_tool, c.clips_tool, c.instructions, c.auto_publish, c.status, c.metrics, c.is_demo, c.visual, c.created_at, c.updated_at,
          COALESCE((SELECT max(version) FROM workflow_versions w WHERE w.campaign_id = c.id), 0) AS workflow_version
   FROM campaigns c`;
 
@@ -20,7 +20,7 @@ const toCampaign = (r) => ({
   id: Number(r.id), channelId: Number(r.channel_id), name: r.name, niche: r.niche, references: r.references, format: r.format,
   days: r.days, time: r.time, budgetMonthly: Number(r.budget_monthly), maxPerPiece: Number(r.max_per_piece),
   scriptTool: r.script_tool, clipsTool: r.clips_tool, instructions: r.instructions, autoPublish: r.auto_publish,
-  status: r.status, metrics: r.metrics, isDemo: r.is_demo, createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString(),
+  status: r.status, metrics: r.metrics, isDemo: r.is_demo, visual: r.visual || {}, createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString(),
   workflowVersion: Number(r.workflow_version)
 });
 const iso = (d) => (d ? d.toISOString() : null);
@@ -34,6 +34,32 @@ const toIntegration = (r) => ({
   provider: r.provider, config: r.config, secretHint: r.secret_hint, status: r.status, lastCheckedAt: iso(r.last_checked_at),
   lastError: r.last_error, accountLabel: r.account_label, updatedAt: iso(r.updated_at), updatedBy: r.updated_by_name || null
 });
+
+
+const PROD_COLUMNS = {
+  status: 'status', title: 'title', topic: 'topic', currentStep: 'current_step', waitingReason: 'waiting_reason', error: 'error',
+  data: 'data', youtubeVideoId: 'youtube_video_id', approvedBy: 'approved_by', startedAt: 'started_at', finishedAt: 'finished_at', costLimit: 'cost_limit'
+};
+const STEP_COLUMNS = { status: 'status', attempts: 'attempts', summary: 'summary', error: 'error', startedAt: 'started_at', finishedAt: 'finished_at' };
+const toStep = (r) => ({
+  nodeId: r.node_id, position: r.position, name: r.name, type: r.type, tool: r.tool, status: r.status, attempts: r.attempts,
+  cost: Number(r.cost), summary: r.summary, error: r.error, startedAt: iso(r.started_at), finishedAt: iso(r.finished_at)
+});
+const toProduction = (r) => ({
+  id: Number(r.id), workspaceId: Number(r.workspace_id), campaignId: r.campaign_id ? Number(r.campaign_id) : null,
+  channelId: r.channel_id ? Number(r.channel_id) : null, workflowVersion: r.workflow_version, nodes: r.nodes, topic: r.topic, title: r.title,
+  status: r.status, targetSeconds: r.target_seconds, settings: r.settings, costLimit: Number(r.cost_limit), costTotal: Number(r.cost_total),
+  currentStep: r.current_step, waitingReason: r.waiting_reason, error: r.error, data: r.data, youtubeVideoId: r.youtube_video_id,
+  createdBy: r.created_by ? Number(r.created_by) : null, createdByName: r.created_by_name || null, campaignName: r.campaign_name || null,
+  channelName: r.channel_name || null, stepsDone: r.steps_done !== undefined ? Number(r.steps_done) : undefined,
+  stepsTotal: r.steps_total !== undefined ? Number(r.steps_total) : undefined,
+  createdAt: iso(r.created_at), updatedAt: iso(r.updated_at), startedAt: iso(r.started_at), finishedAt: iso(r.finished_at)
+});
+const PROD_SELECT = `
+  SELECT p.*, u.name AS created_by_name, c.name AS campaign_name, ch.name AS channel_name,
+         (SELECT count(*) FROM production_steps s WHERE s.production_id = p.id AND s.status IN ('done', 'skipped')) AS steps_done,
+         (SELECT count(*) FROM production_steps s WHERE s.production_id = p.id) AS steps_total
+  FROM productions p LEFT JOIN users u ON u.id = p.created_by LEFT JOIN campaigns c ON c.id = p.campaign_id LEFT JOIN channels ch ON ch.id = p.channel_id`;
 
 /** Almacén en PostgreSQL. El controlador `pg` se carga solo aquí, para que pruebas y modo demo no lo necesiten. */
 export async function createPostgresStore(connectionString) {
@@ -277,6 +303,54 @@ export async function createPostgresStore(connectionString) {
       const r = (await q(`UPDATE channels SET oauth_enc = NULL, external_id = NULL, connected_at = NULL, connected_by = NULL, last_error = NULL, metrics = '{}'::jsonb
                           WHERE workspace_id = $1 AND id = $2 RETURNING *`, [ws, channelId])).rows[0];
       return r ? toChannel(r) : null;
+    },
+
+    // ── Producción ──
+    async createProduction(ws, { campaignId, channelId, workflowVersion, nodes, topic = '', targetSeconds, settings = {}, costLimit, createdBy }) {
+      const id = await tx(async (c) => {
+        const pid = Number((await c.query(`INSERT INTO productions (workspace_id, campaign_id, channel_id, workflow_version, nodes, topic, target_seconds, settings, cost_limit, created_by)
+                                          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+          [ws, campaignId, channelId, workflowVersion, JSON.stringify(nodes), topic, targetSeconds, settings, costLimit, createdBy])).rows[0].id);
+        let i = 0;
+        for (const n of nodes) {
+          await c.query('INSERT INTO production_steps (production_id, node_id, position, name, type, tool) VALUES ($1,$2,$3,$4,$5,$6)', [pid, n.id, i++, n.name, n.type, n.tool]);
+        }
+        return pid;
+      });
+      return this.getProduction(ws, id);
+    },
+    async listProductions(ws, { limit = 50 } = {}) {
+      return (await q(`${PROD_SELECT} WHERE p.workspace_id = $1 ORDER BY p.created_at DESC LIMIT $2`, [ws, limit])).rows
+        .map((r) => { const p = toProduction(r); delete p.data; delete p.nodes; return p; });
+    },
+    async getProduction(ws, id) {
+      const r = (await q(`${PROD_SELECT} WHERE p.workspace_id = $1 AND p.id = $2`, [ws, id])).rows[0];
+      if (!r) return null;
+      const steps = (await q('SELECT * FROM production_steps WHERE production_id = $1 ORDER BY position', [id])).rows.map(toStep);
+      return { ...toProduction(r), steps };
+    },
+    async getProductionById(id) {
+      const r = (await q(`${PROD_SELECT} WHERE p.id = $1`, [id])).rows[0];
+      return r ? this.getProduction(Number(r.workspace_id), id) : null;
+    },
+    async listActiveProductions() {
+      return (await q(`SELECT id FROM productions WHERE status IN ('queued', 'running') ORDER BY created_at`)).rows.map((r) => Number(r.id));
+    },
+    async updateProduction(id, patch) {
+      const keys = Object.keys(PROD_COLUMNS).filter((k) => patch[k] !== undefined);
+      const sets = keys.map((k, i) => `${PROD_COLUMNS[k]} = $${i + 2}`);
+      const vals = keys.map((k) => (k === 'data' ? JSON.stringify(patch[k]) : patch[k]));
+      if (patch.costDelta) { sets.push(`cost_total = cost_total + $${vals.length + 2}`); vals.push(patch.costDelta); }
+      if (!sets.length) return;
+      await q(`UPDATE productions SET ${sets.join(', ')}, updated_at = now() WHERE id = $1`, [id, ...vals]);
+    },
+    async updateStep(productionId, nodeId, patch) {
+      const keys = Object.keys(STEP_COLUMNS).filter((k) => patch[k] !== undefined);
+      const sets = keys.map((k, i) => `${STEP_COLUMNS[k]} = $${i + 3}`);
+      const vals = keys.map((k) => patch[k]);
+      if (patch.costDelta) { sets.push(`cost = cost + $${vals.length + 3}`); vals.push(patch.costDelta); }
+      if (!sets.length) return;
+      await q(`UPDATE production_steps SET ${sets.join(', ')} WHERE production_id = $1 AND node_id = $2`, [productionId, nodeId, ...vals]);
     },
 
     async listCampaigns(ws) { return (await q(`${CAMPAIGN_SELECT} WHERE c.workspace_id = $1 ORDER BY c.id`, [ws])).rows.map(toCampaign); },

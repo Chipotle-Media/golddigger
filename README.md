@@ -108,7 +108,36 @@ Llaves y tokens se cifran con AES-256-GCM. La llave maestra se crea sola en `/op
 
 Google: publica la pantalla de consentimiento («En producción») para que los permisos no venzan a los 7 días, y solicita la auditoría de la API de YouTube para que los videos subidos por API puedan ser públicos.
 
-Siguiente etapa: ejecución de los flujos con los proveedores conectados (trabajos, almacenamiento de archivos, consumo real) y publicación en YouTube. Ver [docs/architecture.md](docs/architecture.md).
+## Producción de videos
+
+**Producción → Nueva pieza** ejecuta el flujo de la campaña con los proveedores conectados: investigación, guion (Claude u OpenAI), narración (ElevenLabs u OpenAI), escenas (Veo, Pixabay o imágenes), música (ElevenLabs Music), montaje con ffmpeg, miniatura, metadatos, control de calidad y publicación en YouTube como **privado**.
+
+- Antes de crear la pieza se muestra el costo estimado. El límite por pieza se respeta: si se alcanza, la pieza se detiene.
+- Un solo proceso de trabajo produce una pieza a la vez, como máximo 3 activas. Si el servicio se reinicia, retoma lo pendiente sin volver a pagar las escenas de Veo ya pedidas.
+- Los pasos con «Pedir aprobación» pausan la pieza hasta que alguien la aprueba en el panel.
+- Los archivos se guardan en `/opt/golddigger/data/productions/<id>/`. El VPS necesita `ffmpeg` (`actualizar.sh` lo instala si falta).
+- Veo: clips de 8 s (~$0.12/s con Fast 1080p). Un video de 3 min cuesta alrededor de $22.
+
+### Dirección visual
+
+Cada campaña tiene **Dirección visual** con estos campos:
+- tipo de visuales (realista, documental, 3D, anime…);
+- estilo;
+- qué evitar;
+- personaje recurrente con su descripción;
+- hasta 3 imágenes de referencia (Personaje, Estilo o Escenario; PNG/JPG de hasta 4 MB).
+
+Todo esto se aplica al guion, a cada escena y a la miniatura. Veo 3.1 y Veo Fast usan las referencias. Las de «Personaje» solo se usan en las escenas donde aparece. Veo Lite las ignora.
+
+| Método | Ruta | Uso |
+|---|---|---|
+| POST | `/api/productions/estimate` | Costo estimado de una pieza |
+| GET/POST | `/api/productions` | Listar · crear (con límite de costo) |
+| GET | `/api/productions/:id` | Detalle, pasos, guion y enlaces |
+| POST | `/api/productions/:id/approve` · `/cancel` · `/retry` | Acciones |
+| GET | `/api/productions/:id/files/:nombre` | Video, miniatura, subtítulos (`?descargar`) |
+| PUT | `/api/campaigns/:id/visual` | Dirección visual |
+| POST/GET/DELETE | `/api/campaigns/:id/references[/:ref]` | Imágenes de referencia |
 
 ## Estructura
 
@@ -132,9 +161,13 @@ golddigger/
   server/providers.js          Pruebas de llaves por proveedor
   server/youtube.js            Google OAuth y YouTube Data API
   server/vault.js              Cifrado de credenciales
+  server/engine/               Motor de producción: pasos, proveedores, precios y ffmpeg
+  server/production-routes.js  Rutas de Producción
+  server/visual-routes.js      Dirección visual y referencias
   public/assets/catalog.json   Catálogo compartido: herramientas, opciones y flujo por defecto
   public/assets/api.js         Cliente de la API
   public/assets/connections.js Pantalla de Conexiones
+  public/assets/production.js  Pantalla de Producción
   tests/server.test.js         Pruebas de entrega, acceso y aislamiento de archivos
   docs/architecture.md         Guía para añadir backend y proveedores
   deploy/setup-vps.sh          Instalación única en el VPS
@@ -145,13 +178,16 @@ golddigger/
   package.json
 ```
 
-El frontend usa HTML, CSS y JavaScript nativos; no requiere compilación. El servidor solo utiliza módulos de Node.js. No hay recursos de CDN ni llamadas a proveedores.
+El frontend usa HTML, CSS y JavaScript nativos; no requiere compilación. El servidor solo usa módulos de Node.js más `pg`, y `ffmpeg` para el montaje. No hay recursos de CDN.
 
-## Backend y seguridad de esta base
+## Seguridad
 
-`GET /api/health` devuelve el estado y confirma `mode: demo`. Los demás `GET /api/*` devuelven 501; los métodos de escritura, 405. Esto evita simular una integración de producción exitosa.
-
-Solo se entregan `index.html` y los archivos de `public/assets/`. Hay cabeceras de seguridad y pruebas para evitar entregar archivos privados del proyecto. **Todavía no hay inicio de sesión ni separación entre usuarios.** En producción el panel se protege con usuario y contraseña (`GD_AUTH_USER` / `GD_AUTH_PASS` en `/opt/golddigger/.env`); `/api/health` queda público para el monitoreo. Antes de incorporar datos reales, completa esos servicios y la autorización por canal.
+- Inicio de sesión con contraseñas scrypt y sesiones en cookie `HttpOnly`.
+- Límite de intentos.
+- Toda la API filtra por el espacio de trabajo de la sesión.
+- Cabeceras de seguridad y CSP sin scripts en línea.
+- Solo se entregan `index.html`, `public/assets/` y las páginas legales.
+- `/api/health` es público y devuelve `version`, `database` y `ffmpeg`.
 
 ## Verificación
 

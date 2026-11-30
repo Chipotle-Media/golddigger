@@ -1,0 +1,448 @@
+import { mkdir, stat, readFile, writeFile, access } from 'node:fs/promises';
+import path from 'node:path';
+import * as C from './clients.js';
+import * as M from './media.js';
+import * as yt from '../youtube.js';
+import { PRICES, SCENE_SECONDS, sceneCount, tokenCost, veoRate } from './pricing.js';
+
+/**
+ * Un ejecutor por tipo de proceso del flujo. Cada uno recibe `ctx` (ver runner.js) y devuelve
+ * { summary } o { skipped: true, summary }. Los resultados compartidos se guardan en ctx.data.
+ */
+export class StepError extends Error {
+  constructor(message, { retryable = false } = {}) { super(message); this.retryable = retryable; }
+}
+
+const exists = (f) => access(f).then(() => true, () => false);
+const pad = (i) => String(i + 1).padStart(2, '0');
+const extra = (node, re) => node.extras?.find((x) => re.test(x.key))?.value?.trim();
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Dirección visual de la pieza (copia tomada al iniciarla, o la actual de la campaña). */
+export const visualOf = (ctx) => ctx.production.settings?.visual || ctx.campaign?.visual || {};
+const TYPE_EN = {
+  'Cinematográfico realista': 'Photorealistic cinematic live-action footage', 'Documental': 'Documentary-style footage',
+  'Animación 3D': '3D animated film style', 'Ilustración 2D': '2D illustrated animation', 'Anime': 'Anime style animation',
+  'Acuarela': 'Watercolor painting animation', 'Stop motion': 'Stop-motion animation', 'Personalizado': ''
+};
+function visualLines(ctx) {
+  const v = visualOf(ctx);
+  const out = [];
+  if (v.type) out.push(`Tipo de visuales: ${v.type}.`);
+  if (v.style) out.push(`Estilo visual definido por el equipo: ${v.style}`);
+  if (v.character?.name || v.character?.description) out.push(`Personaje recurrente: ${v.character.name || 'el personaje'} — ${v.character.description || ''}`);
+  if (v.avoid) out.push(`Evitar en las imágenes: ${v.avoid}`);
+  if (v.refs?.length) out.push(`Hay ${v.refs.length} imagen(es) de referencia (${v.refs.map((r) => r.kind).join(', ')}).`);
+  return out;
+}
+
+function brief(ctx) {
+  const c = ctx.campaign || {};
+  const lines = [
+    `Canal de YouTube: ${ctx.channel?.name || 'sin nombre'}.`,
+    `Campaña: ${c.name || ''}. Nicho: ${c.niche || 'general'}.`,
+    `Formato: video horizontal 16:9 de unos ${Math.round(ctx.production.targetSeconds / 6) / 10} minutos, narrado en español neutro de México.`,
+    c.instructions ? `Instrucciones editoriales de la campaña: ${c.instructions}` : '',
+    c.references ? `Referencias de la campaña (inspiración, nunca copiar): ${c.references}` : '',
+    ctx.production.topic ? `Tema pedido para esta pieza: ${ctx.production.topic}` : '',
+    ...visualLines(ctx),
+    ctx.node.prompt ? `Instrucciones de este paso: ${ctx.node.prompt}` : '',
+    ...(ctx.node.extras || []).filter((x) => x.key && x.value).map((x) => `${x.key}: ${x.value}`)
+  ];
+  return lines.filter(Boolean).join('\n');
+}
+
+/** Texto con IA según la herramienta del paso (Claude u OpenAI). Responde siempre JSON. */
+async function llm(ctx, { system, prompt, maxTokens }) {
+  const tool = ctx.node.tool;
+  const provider = tool === 'OpenAI' ? 'openai' : 'anthropic';
+  const key = await ctx.key(provider);
+  const sys = `${system}\nResponde únicamente con un objeto JSON válido, sin texto adicional.`;
+  const r = provider === 'openai'
+    ? await C.openaiJson(ctx.f, key, { system: sys, prompt, model: ctx.node.model })
+    : await C.claudeJson(ctx.f, key, { system: sys, prompt, model: ctx.node.model, maxTokens });
+  await ctx.charge(tokenCost(provider, r.usage));
+  return r.data;
+}
+
+const manualSkip = (what) => ({ skipped: true, summary: `${what}: paso manual, se omite en la producción automática.` });
+
+function normalizeScript(s, minScenes) {
+  if (!s || !Array.isArray(s.scenes)) return null;
+  const scenes = s.scenes
+    .map((x) => ({ narration: String(x.narration || '').trim(), visual: String(x.visual || '').trim(), keywords: String(x.keywords || '').trim(), character: x.character === true }))
+    .filter((x) => x.narration && x.visual);
+  if (scenes.length < minScenes) return null;
+  return { title: String(s.title || '').trim().slice(0, 100), style: String(s.style || '').trim(), scenes };
+}
+
+export const EXECUTORS = {
+  async 'Investigación'(ctx) {
+    if (ctx.node.tool === 'Manual') return manualSkip('Investigación');
+    const prev = ctx.data.previousTitles?.length ? `\nNo repitas estos temas ya producidos: ${ctx.data.previousTitles.join(' · ')}` : '';
+    const r = await llm(ctx, {
+      system: 'Eres investigador editorial de un canal de YouTube en español. Propones temas con potencial de audiencia y datos verificables.',
+      prompt: `${brief(ctx)}${prev}\n\nDevuelve: {"topic": "tema concreto del video", "angle": "enfoque original en una frase", "keyFacts": ["dato verificable", "..."], "sources": ["fuente sugerida para verificar"], "warnings": ["datos inciertos o que requieren verificación"]}`
+    });
+    if (!r.topic) throw new StepError('La investigación no propuso un tema.', { retryable: true });
+    ctx.data.research = r;
+    if (!ctx.production.topic) await ctx.setProduction({ topic: String(r.topic).slice(0, 200) });
+    return { summary: `Tema: ${r.topic}` };
+  },
+
+  async 'Guion'(ctx) {
+    if (ctx.node.tool === 'Manual') throw new StepError('El guion es necesario para producir el video; elige Claude u OpenAI en este paso.');
+    const n = sceneCount(ctx.production.targetSeconds);
+    const research = ctx.data.research ? `\nInvestigación previa: ${JSON.stringify(ctx.data.research)}` : '';
+    const r = await llm(ctx, {
+      maxTokens: 12000,
+      system: 'Eres guionista de videos de YouTube en español neutro de México. Escribes narraciones claras, con ritmo y un gancho fuerte, y describes cada escena para un generador de video.',
+      prompt: `${brief(ctx)}${research}\n\nEscribe el guion en exactamente ${n} escenas de ${SCENE_SECONDS} segundos.\n` +
+        `- "narration": lo que dice la voz en esa escena, en español, entre 15 y 19 palabras (debe leerse en menos de ${SCENE_SECONDS} segundos). La primera escena es el gancho; la última cierra con una pregunta al público.\n` +
+        '- "visual": descripción en INGLÉS de la toma para el generador de video: sujeto, acción, encuadre, movimiento de cámara, luz. Sin texto en pantalla, sin logotipos, sin personas reales conocidas.\n' +
+        '- "keywords": 2 a 4 palabras en inglés para buscar un clip de stock equivalente.\n' +
+        '- "character": true si en la escena aparece el personaje recurrente (si la campaña tiene uno); en ese caso nómbralo en "visual" sin describir su físico, que se agrega automáticamente.\n' +
+        '- Respeta el tipo de visuales y el estilo definidos por el equipo en todas las escenas.\n' +
+        '- "style": una frase en inglés con el estilo visual común a todas las escenas (paleta, época, tipo de cámara).\n\n' +
+        'Devuelve: {"title": "título provisional", "style": "...", "scenes": [{"narration": "...", "visual": "...", "keywords": "...", "character": false}]}'
+    });
+    const script = normalizeScript(r, Math.max(2, Math.floor(n * 0.7)));
+    if (!script) throw new StepError('El guion llegó incompleto.', { retryable: true });
+    ctx.data.script = script;
+    ctx.data.scenes = script.scenes.map((s) => ({ ...s }));
+    await ctx.setProduction({ title: script.title || ctx.production.title });
+    return { summary: `${script.scenes.length} escenas · «${script.title}»` };
+  },
+
+  async 'Revisión'(ctx) {
+    if (ctx.node.tool === 'Manual' || !ctx.data.script) return manualSkip('Revisión');
+    const r = await llm(ctx, {
+      maxTokens: 12000,
+      system: 'Eres editor y verificador de hechos de un canal de YouTube en español. Corriges errores, exageraciones y frases poco naturales sin cambiar la estructura.',
+      prompt: `${brief(ctx)}\n\nGuion a revisar: ${JSON.stringify(ctx.data.script)}\n\nRevisa hechos, coherencia, originalidad y que cada narración tenga entre 15 y 19 palabras. Conserva el mismo número de escenas.\n` +
+        'Devuelve: {"approved": true|false, "issues": ["observación"], "script": {"title": "...", "style": "...", "scenes": [{"narration": "...", "visual": "...", "keywords": "...", "character": false}]}}'
+    });
+    const fixed = normalizeScript(r.script, Math.max(2, Math.floor(ctx.data.script.scenes.length * 0.8)));
+    if (fixed) {
+      ctx.data.script = fixed;
+      ctx.data.scenes = fixed.scenes.map((s) => ({ ...s }));
+      if (fixed.title) await ctx.setProduction({ title: fixed.title });
+    }
+    ctx.data.review = { approved: Boolean(r.approved), issues: Array.isArray(r.issues) ? r.issues.slice(0, 20) : [] };
+    return { summary: `${ctx.data.review.issues.length} observaciones${fixed ? ' · guion corregido' : ''}` };
+  },
+
+  async 'Narración'(ctx) {
+    const scenes = ctx.data.scenes;
+    if (!scenes?.length) throw new StepError('No hay guion para narrar.');
+    if (ctx.node.tool === 'Manual') throw new StepError('La narración automática necesita ElevenLabs u OpenAI Audio.');
+    const openai = ctx.node.tool.startsWith('OpenAI');
+    const key = await ctx.key(openai ? 'openai' : 'elevenlabs');
+    await mkdir(ctx.file('voice'), { recursive: true });
+    const voice = extra(ctx.node, /voz|voice/i);
+    let chars = 0;
+    for (let i = 0; i < scenes.length; i++) {
+      const sc = scenes[i];
+      const rel = `voice/scene_${pad(i)}.mp3`;
+      if (!(sc.audio === rel && await exists(ctx.file(rel)))) {
+        if (openai) await C.openaiSpeech(ctx.f, key, { text: sc.narration, voice: voice || 'alloy', out: ctx.file(rel) });
+        else await C.elevenSpeech(ctx.f, key, { text: sc.narration, voiceId: voice || C.DEFAULT_VOICE, out: ctx.file(rel) });
+        chars += sc.narration.length;
+        await ctx.charge(sc.narration.length * (openai ? PRICES.openaiSpeechPerChar : PRICES.elevenSpeechPerChar));
+      }
+      sc.audio = rel;
+      sc.audioSeconds = await M.duration(ctx.file(rel));
+      sc.seconds = Math.max(3, Math.round((sc.audioSeconds + 0.45) * 100) / 100);
+      await ctx.save();
+    }
+    const total = scenes.reduce((a, s) => a + s.seconds, 0);
+    return { summary: `${scenes.length} pistas de voz · ${Math.round(total)} s${voice ? '' : ' · voz predeterminada'}` };
+  },
+
+  async 'Escenas'(ctx) {
+    const scenes = ctx.data.scenes;
+    if (!scenes?.length) throw new StepError('No hay guion con escenas.');
+    await mkdir(ctx.file('scenes'), { recursive: true });
+    const tool = ctx.node.tool;
+    if (tool === 'Google Veo (API)') return veoScenes(ctx, scenes);
+    if (tool === 'Biblioteca de clips') return stockScenes(ctx, scenes);
+    if (tool === 'OpenAI Imágenes') return imageScenes(ctx, scenes);
+    return { skipped: true, summary: 'Sin generador de escenas: se usará fondo liso.' };
+  },
+
+  async 'Música'(ctx) {
+    if (ctx.node.tool !== 'ElevenLabs Music') return { skipped: true, summary: 'Sin música de fondo (la biblioteca musical todavía está vacía).' };
+    const rel = 'music.mp3';
+    const seconds = (ctx.data.scenes || []).reduce((a, s) => a + (s.seconds || SCENE_SECONDS), 0) || ctx.production.targetSeconds;
+    if (!(ctx.data.music === rel && await exists(ctx.file(rel)))) {
+      const key = await ctx.key('elevenlabs');
+      const prompt = `${ctx.node.prompt || 'Instrumental background music'}. Mood that fits a YouTube video about: ${ctx.data.script?.title || ctx.production.topic || ctx.campaign?.niche || 'storytelling'}. ${ctx.data.script?.style || ''}`.slice(0, 4000);
+      const got = await C.elevenMusic(ctx.f, key, { prompt, seconds: Math.min(seconds + 2, 600), out: ctx.file(rel) });
+      await ctx.charge((got / 60) * PRICES.elevenMusicPerMinute);
+      ctx.data.music = rel;
+      await ctx.save();
+    }
+    return { summary: `Pista instrumental de ${Math.round(await M.duration(ctx.file(rel)))} s` };
+  },
+
+  async 'Montaje'(ctx) {
+    const scenes = ctx.data.scenes;
+    if (!scenes?.length) throw new StepError('No hay escenas para montar.');
+    const work = ctx.file('work');
+    await mkdir(work, { recursive: true });
+    const resolution = ctx.production.settings?.resolution || '1080p';
+    const segments = [];
+    for (let i = 0; i < scenes.length; i++) {
+      const sc = scenes[i];
+      sc.seconds = sc.seconds || SCENE_SECONDS;
+      const out = path.join(work, `seg_${pad(i)}.mp4`);
+      await M.sceneSegment({ clip: sc.clip ? ctx.file(sc.clip) : null, seconds: sc.seconds, out, resolution, clipSeconds: sc.clipSeconds });
+      segments.push(out);
+    }
+    const total = await M.assemble({
+      segments, narrations: scenes.map((s) => (s.audio ? ctx.file(s.audio) : null)), durations: scenes.map((s) => s.seconds),
+      music: ctx.data.music ? ctx.file(ctx.data.music) : null, out: ctx.file('final.mp4'), workDir: work
+    });
+    await writeFile(ctx.file('captions.srt'), M.buildSrt(scenes));
+    ctx.data.final = { file: 'final.mp4', seconds: Math.round(total * 10) / 10, captions: 'captions.srt' };
+    await ctx.save();
+    const size = (await stat(ctx.file('final.mp4'))).size;
+    return { summary: `Video de ${Math.floor(total / 60)}:${String(Math.round(total % 60)).padStart(2, '0')} min · ${(size / 1048576).toFixed(1)} MB` };
+  },
+
+  async 'Miniatura'(ctx) {
+    const out = ctx.file('thumb.jpg');
+    if (ctx.node.tool === 'OpenAI Imágenes') {
+      const key = await ctx.key('openai');
+      const raw = ctx.file('thumb_raw.png');
+      const words = extra(ctx.node, /texto|text/i);
+      const v = visualOf(ctx);
+      const prompt = `YouTube thumbnail, 16:9, high contrast, one clear focal subject, cinematic lighting. ${TYPE_EN[v.type] || ''} Topic: ${ctx.data.script?.title || ctx.production.topic}. ` +
+        `${v.character?.description ? `Featuring the recurring character${v.character.name ? ' ' + v.character.name : ''}: ${v.character.description}. ` : ''}` +
+        `${v.style || ctx.data.script?.style || ''} ${words ? `Include the large bold text "${words}".` : 'No text, no letters, no logos.'} ${v.avoid ? 'Avoid: ' + v.avoid + '.' : ''} ${ctx.node.prompt || ''}`.slice(0, 3000);
+      await C.openaiImage(ctx.f, key, { prompt, out: raw });
+      await ctx.charge(PRICES.openaiImage);
+      await M.thumbnail({ input: raw, out });
+    } else {
+      const src = (await exists(ctx.file('final.mp4'))) ? ctx.file('final.mp4') : ctx.data.scenes?.find((s) => s.clip) && ctx.file(ctx.data.scenes.find((s) => s.clip).clip);
+      if (!src) return { skipped: true, summary: 'No hay video del cual tomar la miniatura.' };
+      await M.thumbnail({ input: src, out, atSeconds: Math.min(5, (ctx.data.final?.seconds || 10) * 0.3) });
+    }
+    ctx.data.thumbnail = 'thumb.jpg';
+    await ctx.save();
+    return { summary: 'Miniatura 1280×720 lista' };
+  },
+
+  async 'Metadatos'(ctx) {
+    if (ctx.node.tool === 'Manual') return manualSkip('Metadatos');
+    let t = 0;
+    const marks = (ctx.data.scenes || []).map((s) => { const at = t; t += s.seconds || SCENE_SECONDS; return { at: Math.round(at), text: s.narration.slice(0, 80) }; });
+    const r = await llm(ctx, {
+      system: 'Eres especialista en YouTube en español. Escribes títulos fieles y atractivos (sin clickbait engañoso) y descripciones útiles.',
+      prompt: `${brief(ctx)}\n\nGuion final: ${JSON.stringify(ctx.data.script)}\nMarcas de tiempo por escena (segundos): ${JSON.stringify(marks)}\n\n` +
+        'Escribe los metadatos de publicación. La descripción incluye: resumen de 2-3 frases, capítulos con marcas de tiempo (el primero en 0:00, mínimo 3, cada uno de al menos 10 s), y al final la línea «Video producido con apoyo de herramientas de inteligencia artificial.» No uses los signos < ni >.\n' +
+        'Devuelve: {"title": "máximo 95 caracteres", "description": "...", "tags": ["etiqueta"], "categoryId": "27"}'
+    });
+    const clean = (s) => String(s || '').replace(/[<>]/g, '').trim();
+    const tags = [];
+    let len = 0;
+    for (const tag of Array.isArray(r.tags) ? r.tags : []) {
+      const x = clean(tag).slice(0, 60);
+      if (x && len + x.length + 2 <= 450) { tags.push(x); len += x.length + 2; }
+    }
+    const meta = {
+      title: clean(r.title || ctx.data.script?.title || ctx.production.topic).slice(0, 100),
+      description: clean(r.description).slice(0, 4800),
+      tags: tags.slice(0, 15),
+      categoryId: /^\d{1,2}$/.test(String(r.categoryId)) ? String(r.categoryId) : '27'
+    };
+    if (!meta.title) throw new StepError('No se generó un título.', { retryable: true });
+    ctx.data.meta = meta;
+    await ctx.setProduction({ title: meta.title });
+    return { summary: `«${meta.title}» · ${meta.tags.length} etiquetas` };
+  },
+
+  async 'Control de calidad'(ctx) {
+    const problems = [];
+    const final = ctx.file('final.mp4');
+    if (!(await exists(final))) problems.push('No existe el video final.');
+    else {
+      const d = await M.duration(final);
+      const target = ctx.production.targetSeconds;
+      if (d < target * 0.5 || d > target * 1.7) problems.push(`Duración fuera de rango: ${Math.round(d)} s para un objetivo de ${target} s.`);
+      if (!(await M.hasAudio(final))) problems.push('El video no tiene audio.');
+    }
+    if (!ctx.data.meta?.title) problems.push('Faltan título y descripción.');
+    const missingClips = (ctx.data.scenes || []).filter((s) => !s.clip).length;
+    const notes = [];
+    if (missingClips) notes.push(`${missingClips} escena(s) con fondo liso por falta de clip.`);
+    if (!ctx.data.thumbnail) notes.push('Sin miniatura.');
+    if (problems.length) throw new StepError(problems.join(' '));
+    ctx.data.qc = { notes };
+    return { summary: notes.length ? `Aprobado con notas: ${notes.join(' ')}` : 'Video, audio y metadatos correctos' };
+  },
+
+  async 'Publicación'(ctx) {
+    if (ctx.node.tool !== 'YouTube API') return { skipped: true, summary: 'Publicación manual: descarga el video desde Golddigger.' };
+    const final = ctx.file('final.mp4');
+    if (!(await exists(final))) throw new StepError('No existe el video final para subir.');
+    if (ctx.production.youtubeVideoId) return { summary: `Ya estaba subido: ${ctx.production.youtubeVideoId}` };
+    const { tokens, client, save } = await ctx.youtube();
+    const { tokens: t2, rotated } = await yt.ensureAccess(ctx.f, client, tokens);
+    if (rotated) await save(t2);
+    const meta = ctx.data.meta || { title: ctx.production.title || ctx.production.topic || 'Video', description: '', tags: [], categoryId: '27' };
+    const buf = await readFile(final);
+    const video = await yt.uploadVideo(ctx.f, t2.accessToken, {
+      file: buf, size: buf.length,
+      metadata: {
+        snippet: { title: meta.title, description: meta.description, tags: meta.tags, categoryId: meta.categoryId, defaultLanguage: 'es', defaultAudioLanguage: 'es' },
+        status: { privacyStatus: 'private', selfDeclaredMadeForKids: false, containsSyntheticMedia: true, embeddable: true }
+      }
+    });
+    await ctx.setProduction({ youtubeVideoId: video.id });
+    const notes = [];
+    if (ctx.data.thumbnail && await exists(ctx.file(ctx.data.thumbnail))) {
+      try { await yt.setThumbnail(ctx.f, t2.accessToken, { videoId: video.id, image: await readFile(ctx.file(ctx.data.thumbnail)) }); }
+      catch (e) { notes.push(`Miniatura no aplicada (${e.message}). Los canales deben estar verificados para miniaturas personalizadas.`); }
+    }
+    if (await exists(ctx.file('captions.srt'))) {
+      try { await yt.insertCaptions(ctx.f, t2.accessToken, { videoId: video.id, srt: await readFile(ctx.file('captions.srt'), 'utf8') }); }
+      catch (e) { notes.push(`Subtítulos no aplicados (${e.message}).`); }
+    }
+    ctx.data.youtube = { videoId: video.id, url: `https://youtu.be/${video.id}`, privacy: 'private', notes };
+    await ctx.save();
+    return { summary: `Subido en privado: https://youtu.be/${video.id}${notes.length ? ' · ' + notes.join(' ') : ''}` };
+  },
+
+  async 'Medición'() {
+    return { skipped: true, summary: 'Se medirá cuando el video esté publicado (siguiente etapa).' };
+  },
+
+  async 'Personalizado'(ctx) {
+    if (!['Claude', 'OpenAI'].includes(ctx.node.tool)) return manualSkip(ctx.node.name);
+    const r = await llm(ctx, {
+      system: 'Eres parte del equipo de producción de un canal de YouTube en español.',
+      prompt: `${brief(ctx)}\n\nContexto de la pieza: ${JSON.stringify({ topic: ctx.production.topic, script: ctx.data.script?.title })}\nResultado esperado: ${ctx.node.output}\n\nDevuelve: {"result": "..."}`
+    });
+    ctx.data.custom = { ...(ctx.data.custom || {}), [ctx.node.id]: r.result };
+    return { summary: String(r.result || '').slice(0, 140) };
+  }
+};
+
+// ── Escenas ────────────────────────────────────────────────────────────────────
+/** Prompt de una escena: tipo de visuales + descripción + personaje + estilo + lo que hay que evitar. */
+export function scenePrompt(ctx, sc) {
+  const v = visualOf(ctx);
+  const parts = [];
+  const type = TYPE_EN[v.type];
+  if (type) parts.push(`${type}.`);
+  parts.push(sc.visual.replace(/\.?$/, '.'));
+  if (sc.character && (v.character?.description || v.character?.name)) parts.push(`The recurring character${v.character.name ? ` ${v.character.name}` : ''} looks exactly like this: ${v.character.description}.`);
+  const style = v.style || ctx.data.script?.style;
+  if (style) parts.push(`Visual style: ${style}.`);
+  parts.push(`Avoid: on-screen text, subtitles, logos${v.avoid ? ', ' + v.avoid : ''}.`);
+  return parts.join(' ');
+}
+
+async function veoScenes(ctx, scenes) {
+  const key = await ctx.key('google_ai');
+  const settings = ctx.production.settings || {};
+  const model = await C.veoModel(ctx.f, key, settings.veoModel || 'fast');
+  const resolution = settings.resolution === '720p' ? '720p' : '1080p';
+  const perScene = SCENE_SECONDS * veoRate({ ...settings, resolution });
+  const pollMs = ctx.pollMs ?? 10000;
+  // Imágenes de referencia (máximo 3; solo Veo 3.1 y Fast): estilo y escenario en todas las escenas, personaje cuando aparece.
+  const refs = /lite/.test(model) ? [] : await ctx.references();
+  const refsFor = (sc) => refs.filter((r) => r.kind !== 'Personaje' || sc.character).slice(0, 3);
+
+  async function one(i) {
+    const sc = scenes[i];
+    const rel = `scenes/scene_${pad(i)}.mp4`;
+    if (sc.clip === rel && await exists(ctx.file(rel))) return;
+    let tries = sc.veoTries || 0;
+    for (;;) {
+      await ctx.assertActive?.();
+      if (!sc.veoOp) {
+        if (tries >= 2) throw new StepError(`Veo no pudo generar la escena ${i + 1}.`);
+        await ctx.checkBudget(perScene);
+        const safe = tries > 0 ? ' Family-friendly, no close-up faces, no violence.' : '';
+        sc.veoOp = await C.veoStart(ctx.f, key, { model, resolution, prompt: scenePrompt(ctx, sc) + safe, references: tries > 0 ? [] : refsFor(sc) });
+        sc.veoTries = ++tries;
+        await ctx.charge(perScene);
+        await ctx.save();
+      }
+      const started = Date.now();
+      try {
+        for (;;) {
+          const r = await C.veoPoll(ctx.f, key, sc.veoOp);
+          if (r.done) {
+            await C.veoDownload(ctx.f, key, r.uri, ctx.file(rel));
+            sc.clip = rel;
+            sc.clipSeconds = await M.duration(ctx.file(rel));
+            delete sc.veoOp;
+            await ctx.save();
+            return;
+          }
+          if (Date.now() - started > 15 * 60 * 1000) throw new C.ProviderError('Veo tardó más de 15 minutos en una escena.', { retryable: true });
+          await wait(pollMs);
+          await ctx.assertActive?.();
+        }
+      } catch (err) {
+        if (err instanceof StepError) throw err; // cancelada: se conserva la operación para retomarla si se reintenta
+        delete sc.veoOp;
+        await ctx.save();
+        if (!(err.status === 'filtered' || err.retryable)) throw err;
+      }
+    }
+  }
+
+  // Dos escenas a la vez: más rápido sin chocar con los límites de Veo.
+  let next = 0;
+  const workers = Array.from({ length: Math.min(2, scenes.length) }, async () => {
+    while (next < scenes.length) { const i = next++; await one(i); }
+  });
+  await Promise.all(workers);
+  const usedRefs = refs.length ? ` · ${refs.length} referencia(s) visual(es)` : (/lite/.test(model) && (await ctx.references()).length ? ' · Veo Lite no admite referencias' : '');
+  return { summary: `${scenes.length} escenas generadas con ${model.replace('models/', '')} (${resolution})${usedRefs}` };
+}
+
+async function stockScenes(ctx, scenes) {
+  let provider = null, key = null;
+  for (const p of ['pixabay', 'pexels']) {
+    try { key = await ctx.key(p); provider = p; break; } catch { /* siguiente */ }
+  }
+  if (!provider) throw new StepError('Conecta Pixabay o Pexels en Conexiones para usar la biblioteca de clips.');
+  let found = 0;
+  for (let i = 0; i < scenes.length; i++) {
+    const sc = scenes[i];
+    const rel = `scenes/scene_${pad(i)}.mp4`;
+    if (!(sc.clip === rel && await exists(ctx.file(rel)))) {
+      const query = sc.keywords || sc.visual.split(/[,.]/)[0];
+      if (await C.stockClip(ctx.f, { provider, key, query, out: ctx.file(rel), minSeconds: Math.min(8, sc.seconds || 5) })) {
+        sc.clip = rel;
+        sc.clipSeconds = await M.duration(ctx.file(rel));
+      }
+      await ctx.save();
+    }
+    if (sc.clip) found++;
+  }
+  return { summary: `${found} de ${scenes.length} escenas con clips de ${provider === 'pixabay' ? 'Pixabay' : 'Pexels'}` };
+}
+
+async function imageScenes(ctx, scenes) {
+  const key = await ctx.key('openai');
+  for (let i = 0; i < scenes.length; i++) {
+    const sc = scenes[i];
+    const rel = `scenes/scene_${pad(i)}.mp4`;
+    if (sc.clip === rel && await exists(ctx.file(rel))) continue;
+    await ctx.checkBudget(PRICES.openaiImage);
+    const img = ctx.file(`scenes/scene_${pad(i)}.png`);
+    await C.openaiImage(ctx.f, key, { prompt: `${scenePrompt(ctx, sc)} 16:9 frame.`, out: img });
+    await ctx.charge(PRICES.openaiImage);
+    await M.imageToClip({ image: img, seconds: sc.seconds || SCENE_SECONDS, out: ctx.file(rel), resolution: ctx.production.settings?.resolution });
+    sc.clip = rel;
+    sc.clipSeconds = sc.seconds || SCENE_SECONDS;
+    await ctx.save();
+  }
+  return { summary: `${scenes.length} escenas con imágenes animadas` };
+}

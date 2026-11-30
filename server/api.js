@@ -3,6 +3,8 @@ import { hashPassword, verifyPassword, newSessionToken, hashToken, parseCookies,
 import { validateCampaign, validateWorkflow, validateCredentials, validateNewPassword, validateEmail, validateChannel, ValidationError } from './validate.js';
 import { defaultFlow, upgradeNodes } from './catalog.js';
 import { registerConnectionRoutes } from './connections.js';
+import { registerProductionRoutes } from './production-routes.js';
+import { registerVisualRoutes } from './visual-routes.js';
 
 const MAX_BODY = 256 * 1024;
 
@@ -10,7 +12,7 @@ class HttpError extends Error {
   constructor(status, message, extra = {}) { super(message); this.status = status; Object.assign(this, extra); }
 }
 
-async function readJson(req) {
+async function readJson(req, { max = MAX_BODY } = {}) {
   const type = req.headers['content-type'] || '';
   // Exigir JSON bloquea envíos de formularios desde otros sitios (CSRF): el navegador no puede mandar este tipo sin permiso CORS.
   if (!type.toLowerCase().startsWith('application/json')) throw new HttpError(415, 'Se esperaba JSON.');
@@ -18,7 +20,7 @@ async function readJson(req) {
   const chunks = [];
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > MAX_BODY) throw new HttpError(413, 'La solicitud es demasiado grande.');
+    if (size > max) throw new HttpError(413, 'La solicitud es demasiado grande.');
     chunks.push(chunk);
   }
   if (!size) return {};
@@ -51,7 +53,7 @@ const intId = (s) => {
  * Crea el manejador de /api/*. Devuelve una función (req, res, pathname, json) que resuelve la ruta.
  * store === null significa que falta configurar la base de datos en producción.
  */
-export function createApi({ store, secureCookies = false, limiter = new LoginLimiter(), vault = null, fetchImpl = fetch, publicUrl = null }) {
+export function createApi({ store, secureCookies = false, limiter = new LoginLimiter(), vault = null, fetchImpl = fetch, publicUrl = null, engine = null, dataDir = null }) {
   const routes = [];
   const route = (method, pattern, handler, { auth = true } = {}) => {
     const keys = [];
@@ -66,6 +68,9 @@ export function createApi({ store, secureCookies = false, limiter = new LoginLim
   }
 
   const connections = store ? registerConnectionRoutes(route, { store, vault, fetchImpl, HttpError, readJson, publicUrl, currentSession }) : null;
+
+  if (store && engine) registerProductionRoutes(route, { store, engine, HttpError, readJson });
+  if (store && dataDir) registerVisualRoutes(route, { store, dataDir, HttpError, readJson });
 
   // ── Autenticación ─────────────────────────────────────────────────────────
   route('POST', '/api/auth/login', async ({ req, res }) => {
@@ -228,6 +233,7 @@ export function createApi({ store, secureCookies = false, limiter = new LoginLim
         if (!session) return json(401, { error: 'unauthorized', message: 'Inicia sesión para continuar.' });
       }
       const out = await r.handler({ req, res, params, session });
+      if (out?.stream) return;
       if (out?.redirect) { res.writeHead(302, { Location: out.redirect, 'Cache-Control': 'no-store' }); return res.end(); }
       return json(res.statusCode && res.statusCode !== 200 ? res.statusCode : 200, out);
     } catch (err) {

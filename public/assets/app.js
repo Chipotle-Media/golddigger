@@ -54,7 +54,7 @@
   function overview() {
     const active = selected().filter((c) => c.status === 'active').length;
     return heading('Tu operación, en un vistazo', 'Ingresos, producción y próximas publicaciones.', action('+ Nueva campaña', 'new')) + demoBanner() +
-      `<div class="gd-stats">${stat('Ingresos acumulados', money(sum('revenue')), 'YouTube · datos simulados', true)}${stat('Costos de producción', money(sum('cost')), 'Incluye recursos y reintentos')}${stat('Margen de producción', money(sum('revenue') - sum('cost')), 'Antes de gastos generales', true)}${stat('Videos publicados', sum('videos'), active + ' campañas activas')}</div><section class="gd-panel"><div class="gd-panelhead"><h2>Ingresos por campaña</h2><span class="gd-tag">Simulado · USD</span></div>${revenueTable()}</section><section class="gd-panel"><div class="gd-panelhead"><div><h2>Producción en marcha</h2><p>Vista ilustrativa hasta conectar la ejecución real.</p></div>${badge('Ejemplo', 'wait')}</div><div class="gd-flex"><span>${esc(firstChannelName())} · Próxima pieza</span><span class="gd-tag">18:00 · Ciudad de México</span></div><div class="gd-flow"><span class="gd-step done">✓ Guion</span><span class="gd-step done">✓ Voz</span><span class="gd-step current">● Escenas · 7/10</span><span class="gd-step">Montaje</span><span class="gd-step">YouTube</span></div>${button('Ver producción', 'production')}</section>` + note;
+      `<div class="gd-stats">${stat('Ingresos acumulados', money(sum('revenue')), 'YouTube · datos simulados', true)}${stat('Costos de producción', money(sum('cost')), 'Incluye recursos y reintentos')}${stat('Margen de producción', money(sum('revenue') - sum('cost')), 'Antes de gastos generales', true)}${stat('Videos publicados', sum('videos'), active + ' campañas activas')}</div><section class="gd-panel"><div class="gd-panelhead"><h2>Ingresos por campaña</h2><span class="gd-tag">Simulado · USD</span></div>${revenueTable()}</section><section class="gd-panel"><div class="gd-panelhead"><div><h2>Producción</h2><p>Piezas generadas con el flujo de cada campaña.</p></div></div><p>Inicia una pieza, sigue su avance paso por paso y apruébala antes de que se suba a YouTube.</p>${button('Ir a Producción', 'production')}</section>` + note;
   }
   function channels() {
     const list = selectedChannels();
@@ -72,26 +72,12 @@
       (list.length ? `<div class="gd-grid">${list.map((c) => {
         const ch = channelOf(c);
         const pct = c.budgetMonthly > 0 ? Math.min(100, (metric(c, 'cost') / c.budgetMonthly) * 100) : 0;
-        return `<article class="gd-card" data-campaign="${c.id}"><div class="gd-cardtop"><div class="gd-mini">${esc(ch.mark)}</div>${statusBadge(c)}</div><h3>${esc(c.name)}</h3><p>${esc(ch.name)}</p><div class="gd-details"><div><span>Formato</span><b>${esc(c.format)}</b></div><div><span>Frecuencia</span><b>${esc(c.days)}, ${esc(c.time)}</b></div><div><span>Publicados</span><b>${metric(c, 'videos')} videos</b></div><div><span>Flujo</span><b>${c.workflowVersion ? 'Versión ' + c.workflowVersion : 'Predeterminado'}</b></div></div><small>Presupuesto consumido · ${money(metric(c, 'cost'))} / ${money(c.budgetMonthly)}</small><div class="gd-meter"><b style="width:${pct}%"></b></div><div class="gd-flex" style="margin-top:16px">${button('Configurar', 'edit:' + c.id)}${button(c.status === 'paused' ? 'Reanudar' : 'Pausar', 'toggle:' + c.id)}</div></article>`;
+        return `<article class="gd-card" data-campaign="${c.id}"><div class="gd-cardtop"><div class="gd-mini">${esc(ch.mark)}</div>${statusBadge(c)}</div><h3>${esc(c.name)}</h3><p>${esc(ch.name)}</p><div class="gd-details"><div><span>Formato</span><b>${esc(c.format)}</b></div><div><span>Frecuencia</span><b>${esc(c.days)}, ${esc(c.time)}</b></div><div><span>Publicados</span><b>${metric(c, 'videos')} videos</b></div><div><span>Flujo</span><b>${c.workflowVersion ? 'Versión ' + c.workflowVersion : 'Predeterminado'}</b></div></div><small>Presupuesto consumido · ${money(metric(c, 'cost'))} / ${money(c.budgetMonthly)}</small><div class="gd-meter"><b style="width:${pct}%"></b></div><div class="gd-flex" style="margin-top:16px">${button('Configurar', 'edit:' + c.id)}${button('Dirección visual', 'visual:' + c.id)}${button(c.status === 'paused' ? 'Reanudar' : 'Pausar', 'toggle:' + c.id)}</div>${c.visual?.type ? `<small class="gd-visualtag">${esc(c.visual.type)}${c.visual.character?.name ? ' · ' + esc(c.visual.character.name) : ''}${c.visual.refs?.length ? ` · ${c.visual.refs.length} ref.` : ''}</small>` : ''}</article>`;
       }).join('')}</div>` : empty(channel === 'all' ? 'Todavía no tienes campañas.' : 'Este canal no tiene campañas.', action('+ Nueva campaña', 'new'))) +
       (gd.campaigns.length ? `<section class="gd-panel gd-section"><div class="gd-panelhead"><h2>Reglas de producción</h2>${badge('Piloto automático')}</div><p>Cargando editor de flujo…</p></section>` : '') + note;
   }
   function production() {
-    return heading('Estudio de producción', 'De la idea a un video listo para tu audiencia.', button('Ver calendario', 'calendar')) +
-      `<div class="gd-subnav"><button class="gd-button active" data-act="queue:all">Todas · 4</button><button class="gd-button" data-act="queue:process">En proceso · 2</button><button class="gd-button" data-act="queue:ready">Listas · 1</button><button class="gd-button" data-act="queue:review">Revisión · 1</button></div><div id="gd-queue">${videoCards('all')}</div>` +
-      '<div class="gd-note">Piezas de ejemplo: la ejecución real de producción todavía no está conectada.</div>';
-  }
-  function videoCards(filter) {
-    const rows = [
-      ['La ciudad que desapareció del mapa', 'Escenas · 7 de 10', 'En proceso', 'process'],
-      ['El hábito de los cinco minutos', 'Montaje final', 'En proceso', 'process'],
-      ['Lo que viene después de la IA', 'Lista para el viernes · 18:00', 'Lista', 'ready'],
-      ['Un imperio bajo la arena', 'Audio pendiente de revisión', 'Revisión', 'review']
-    ];
-    let rs = rows.filter((r) => filter === 'all' || r[3] === filter);
-    if (channel !== 'all') rs = rs.slice(0, 2);
-    const chs = selected().map(channelOf);
-    return `<div class="gd-grid two">${rs.map((r, i) => `<article class="gd-card"><div class="gd-video">${r[0].toUpperCase()}</div><div class="gd-cardtop"><h3>${r[0]}</h3>${badge(r[2], r[3] === 'ready' ? 'live' : 'wait')}</div><p>${esc(chs.length ? chs[i % chs.length].name : firstChannelName())} · 7:42 · 16:9</p><div class="gd-details"><div><span>${r[1]}</span><b>Est. $8.40</b></div></div><div class="gd-flex">${button('Ver pieza', 'metadata')}${button('Metadatos', 'metadata')}</div></article>`).join('')}</div>`;
+    return gd.pages?.production ? gd.pages.production() : heading('Producción', 'Cargando…');
   }
   function calendar() {
     const first = esc(firstChannelName());
@@ -367,6 +353,69 @@
   }
   gd.upsertCampaign = upsertCampaign;
 
+  // ── Dirección visual ──────────────────────────────────────────────────────
+  function editVisual(id) {
+    const c = gd.campaigns.find((x) => x.id === id);
+    if (!c) return;
+    const v = c.visual || {};
+    const cat = gd.catalog.campaign;
+    const max = gd.catalog.limits.maxReferences;
+    const refs = v.refs || [];
+    modal(`<div class="gd-panelhead"><div><h2>Dirección visual · ${esc(c.name)}</h2><p>Define cómo se ven las escenas. Se aplica al guion, a cada escena de Veo y a la miniatura.</p></div>${button('Cerrar', 'close')}</div>
+      <form id="gd-visualform" class="gd-form" novalidate>
+        <label>Tipo de visuales<select name="type">${options(cat.visualTypes, v.type || cat.visualTypes[0])}</select></label>
+        <label>Evitar<input name="avoid" maxlength="300" value="${esc(v.avoid || '')}" placeholder="Ej. sangre, armas, multitudes"></label>
+        <label class="wide">Estilo<textarea name="style" rows="2" maxlength="600" placeholder="Ej. Paleta sepia y dorada, luz de velas, niebla, lente anamórfico, grano de película de los 70">${esc(v.style || '')}</textarea></label>
+        <label>Personaje recurrente (opcional)<input name="characterName" maxlength="60" value="${esc(v.character?.name || '')}" placeholder="Ej. El Archivista"></label>
+        <label class="wide">Cómo se ve el personaje<textarea name="characterDescription" rows="3" maxlength="800" placeholder="Ej. Hombre de 60 años, barba gris corta, lentes redondos de metal, abrigo largo café, sombrero de ala ancha. Siempre carga una lámpara de aceite.">${esc(v.character?.description || '')}</textarea></label>
+        <p class="gd-error" role="alert"></p>
+        <div class="wide gd-flex"><button class="gd-action" type="submit">Guardar dirección visual</button></div>
+      </form>
+      <div class="gd-section"><h3>Imágenes de referencia · ${refs.length}/${max}</h3>
+        <p class="gd-note">Veo usa hasta ${max} imágenes para mantener al personaje, el estilo o el escenario (solo Veo 3.1 y Fast, no Lite). Las de «Personaje» se usan en las escenas donde aparece; las de «Estilo» y «Escenario», en todas. PNG o JPG de hasta 4 MB.</p>
+        <div class="gd-refs">${refs.map((r) => `<figure><img src="/api/campaigns/${c.id}/references/${esc(r.id)}" alt="${esc(r.label || r.kind)}"><figcaption>${esc(r.kind)}${r.label ? ' · ' + esc(r.label) : ''}</figcaption>${button('Quitar', 'ref-remove:' + c.id + ':' + r.id)}</figure>`).join('')}</div>
+        ${refs.length < max ? `<form id="gd-refform" class="gd-form" novalidate><label>Imagen<input name="file" type="file" accept="image/png,image/jpeg" required></label><label>Tipo<select name="kind">${options(cat.referenceKinds, 'Personaje')}</select></label><label class="wide">Nota (opcional)<input name="label" maxlength="60" placeholder="Ej. Vestuario del Archivista"></label><p class="gd-error" role="alert"></p><div class="wide gd-flex"><button class="gd-action" type="submit">Subir referencia</button></div></form>` : ''}
+      </div>`);
+    const form = $('#gd-visualform');
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const f = new FormData(form);
+      submitting(form, async () => {
+        const { campaign } = await api.put(`/api/campaigns/${c.id}/visual`, Object.fromEntries(['type', 'style', 'avoid', 'characterName', 'characterDescription'].map((k) => [k, f.get(k)])));
+        upsertCampaign(campaign);
+        render();
+        notify(`Dirección visual de «${campaign.name}» guardada. Se aplicará a las próximas piezas.`);
+        editVisual(c.id);
+      });
+    };
+    const refForm = $('#gd-refform');
+    if (refForm) refForm.onsubmit = (e) => {
+      e.preventDefault();
+      const file = refForm.file.files[0];
+      if (!file) return showFormError(refForm, { message: 'Elige una imagen.', field: 'file' });
+      if (!/^image\/(png|jpeg)$/.test(file.type)) return showFormError(refForm, { message: 'Solo PNG o JPG.', field: 'file' });
+      if (file.size > 4 * 1024 * 1024) return showFormError(refForm, { message: 'La imagen pesa más de 4 MB.', field: 'file' });
+      submitting(refForm, async () => {
+        const data = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = rej; r.readAsDataURL(file); });
+        const { campaign } = await api.post(`/api/campaigns/${c.id}/references`, { kind: refForm.kind.value, label: refForm.label.value, data });
+        upsertCampaign(campaign);
+        render();
+        notify('Referencia subida.');
+        editVisual(c.id);
+      });
+    };
+  }
+  async function removeRef(campaignId, refId, btn) {
+    if (!confirm('¿Quitar esta imagen de referencia?')) return;
+    btn.disabled = true;
+    try {
+      const { campaign } = await api.del(`/api/campaigns/${campaignId}/references/${refId}`);
+      upsertCampaign(campaign);
+      render();
+      editVisual(campaignId);
+    } catch (err) { btn.disabled = false; if (err.status !== 401) notify(err.message); }
+  }
+
   async function toggleCampaign(id, btn) {
     const c = gd.campaigns.find((x) => x.id === id);
     if (!c) return;
@@ -422,6 +471,8 @@
     if (a === 'new') editCampaign(null);
     else if (a.startsWith('edit:')) editCampaign(+a.split(':')[1]);
     else if (a.startsWith('toggle:')) toggleCampaign(+a.split(':')[1], b);
+    else if (a.startsWith('visual:')) editVisual(+a.split(':')[1]);
+    else if (a.startsWith('ref-remove:')) { const [, cid, rid] = a.split(':'); removeRef(+cid, rid, b); }
     else if (a === 'close') closeModal();
     else if (a === 'logout') logout();
     else if (a === 'user-new') newUser();
@@ -435,12 +486,7 @@
     else if (a === 'password') { setMenu(false); changePassword(); }
     else if (a.startsWith('campaigns-of:')) { channel = a.split(':')[1]; renderChrome(); go(2); }
     else if (['production', 'calendar', 'campaigns', 'connect'].includes(a)) go({ production: 3, calendar: 4, campaigns: 2, connect: 6 }[a]);
-    else if (a.startsWith('queue:')) {
-      root.querySelectorAll('.gd-subnav button').forEach((x) => x.classList.toggle('active', x === b));
-      $('#gd-queue').innerHTML = videoCards(a.split(':')[1]);
-    } else if (a === 'metadata') {
-      modal(`<div class="gd-panelhead"><h2>Ficha de publicación · ejemplo</h2>${button('Cerrar', 'close')}</div><div class="gd-form"><label class="wide">Título<input value="La ciudad que desapareció del mapa: lo que sabemos"></label><label class="wide">Descripción<textarea rows="3">Exploramos las pistas y las fuentes detrás de una ciudad olvidada.</textarea></label><label>Categoría<select><option>Educación</option><option>Ciencia y tecnología</option><option>Entretenimiento</option></select></label><label>Audiencia<select><option>No creado para niños</option><option>Creado para niños</option></select></label><label class="gd-check wide"><input type="checkbox" checked>Declarar contenido sintético realista cuando corresponda</label><div class="wide"><div class="gd-video">LA CIUDAD<br>QUE DESAPARECIÓ</div><small>Miniatura de ejemplo · sin archivo de video generado</small></div></div>`);
-    } else if (a === 'schedule') notify('La programación real llegará con la conexión a YouTube.');
+    else if (a === 'schedule') notify('La programación real llegará con la conexión a YouTube.');
 
   });
 

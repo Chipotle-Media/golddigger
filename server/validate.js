@@ -145,3 +145,18 @@ export function validateChannel(body) {
     niche: text(body.niche, 'niche', { max: 120, label: 'El nicho' })
   };
 }
+
+/** Dirección visual de una campaña (sin las imágenes, que se suben aparte). */
+export function validateVisual(body) {
+  if (!isObj(body)) fail('Datos inválidos.');
+  const type = body.type ? oneOf(body.type, catalog.campaign.visualTypes, 'type', 'Tipo de visuales') : catalog.campaign.visualTypes[0];
+  return {
+    type,
+    style: text(body.style, 'style', { max: 600, label: 'El estilo' }),
+    avoid: text(body.avoid, 'avoid', { max: 300, label: 'Lo que hay que evitar' }),
+    character: {
+      name: text(body.characterName, 'characterName', { max: 60, label: 'El nombre del personaje' }),
+      description: text(body.characterDescription, 'characterDescription', { max: 800, label: 'La descripción del personaje' })
+    }
+  };
+}

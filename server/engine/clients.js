@@ -1,0 +1,203 @@
+import { writeFile } from 'node:fs/promises';
+
+/**
+ * Llamadas a los proveedores que usa el motor de producción. Todas reciben `f` (fetch) para poder simularlas.
+ * Los modelos se eligen consultando la lista del proveedor, así no dependen de nombres que cambian con el tiempo.
+ */
+const T = (ms) => AbortSignal.timeout(ms);
+
+export class ProviderError extends Error {
+  constructor(message, { status, retryable = false } = {}) { super(message); this.status = status; this.retryable = retryable; }
+}
+
+async function json(res, who) {
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const msg = body.error?.message || body.detail?.message || (typeof body.detail === 'string' ? body.detail : '') || body.message || `error ${res.status}`;
+    throw new ProviderError(`${who}: ${msg}`, { status: res.status, retryable: res.status === 429 || res.status >= 500 });
+  }
+  return body;
+}
+
+async function binary(res, who) {
+  if (!res.ok) {
+    let msg = `error ${res.status}`;
+    try { const b = await res.json(); msg = b.detail?.message || b.error?.message || b.detail?.status || msg; } catch { /* sin JSON */ }
+    throw new ProviderError(`${who}: ${msg}`, { status: res.status, retryable: res.status === 429 || res.status >= 500 });
+  }
+  return Buffer.from(await res.arrayBuffer());
+}
+
+const cache = new Map();
+async function cached(key, ttlMs, fn) {
+  const hit = cache.get(key);
+  if (hit && hit.until > Date.now()) return hit.value;
+  const value = await fn();
+  cache.set(key, { value, until: Date.now() + ttlMs });
+  return value;
+}
+const keyId = (k) => String(k).slice(-6);
+const isModelId = (m) => typeof m === 'string' && /^[\w.:/-]{3,80}$/.test(m) && !/predeterminado/i.test(m);
+
+/** Extrae el primer objeto JSON de un texto (los modelos a veces agregan texto alrededor). */
+export function parseJson(text) {
+  const s = String(text || '');
+  const start = s.indexOf('{'), end = s.lastIndexOf('}');
+  if (start < 0 || end <= start) throw new ProviderError('El modelo no devolvió JSON.');
+  try { return JSON.parse(s.slice(start, end + 1)); } catch { throw new ProviderError('El modelo devolvió JSON inválido.', { retryable: true }); }
+}
+
+// ── Claude (Anthropic) ─────────────────────────────────────────────────────────
+export async function claudeModel(f, key, wanted) {
+  if (isModelId(wanted) && /claude/i.test(wanted)) return wanted;
+  return cached(`anthropic:${keyId(key)}`, 3600e3, async () => {
+    const body = await json(await f('https://api.anthropic.com/v1/models?limit=100', { headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' }, signal: T(20000) }), 'Claude');
+    const ids = (body.data || []).map((m) => m.id);
+    return ids.find((id) => /sonnet/i.test(id)) || ids[0] || 'claude-sonnet-4-5';
+  });
+}
+
+export async function claudeJson(f, key, { system, prompt, model, maxTokens = 8000 }) {
+  const m = await claudeModel(f, key, model);
+  const body = await json(await f('https://api.anthropic.com/v1/messages', {
+    method: 'POST', headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+    body: JSON.stringify({ model: m, max_tokens: maxTokens, system, messages: [{ role: 'user', content: prompt }] }), signal: T(240000)
+  }), 'Claude');
+  const text = (body.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('');
+  return { data: parseJson(text), usage: { input: body.usage?.input_tokens || 0, output: body.usage?.output_tokens || 0 }, model: m };
+}
+
+// ── OpenAI ─────────────────────────────────────────────────────────────────────
+async function openaiModels(f, key) {
+  return cached(`openai:${keyId(key)}`, 3600e3, async () => {
+    const body = await json(await f('https://api.openai.com/v1/models', { headers: { Authorization: `Bearer ${key}` }, signal: T(20000) }), 'OpenAI');
+    return (body.data || []).sort((a, b) => (b.created || 0) - (a.created || 0)).map((m) => m.id);
+  });
+}
+
+export async function openaiTextModel(f, key, wanted) {
+  if (isModelId(wanted) && /^(gpt|o\d)/i.test(wanted)) return wanted;
+  const ids = await openaiModels(f, key);
+  const chat = ids.filter((id) => /^gpt-[\d.]+(o)?(-mini)?$/.test(id) || /^gpt-[\d.]+$/.test(id));
+  return chat.find((id) => !/mini|nano/.test(id)) || chat[0] || 'gpt-4.1';
+}
+
+export async function openaiJson(f, key, { system, prompt, model }) {
+  const m = await openaiTextModel(f, key, model);
+  const body = await json(await f('https://api.openai.com/v1/chat/completions', {
+    method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: m, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }] }),
+    signal: T(240000)
+  }), 'OpenAI');
+  return { data: parseJson(body.choices?.[0]?.message?.content), usage: { input: body.usage?.prompt_tokens || 0, output: body.usage?.completion_tokens || 0 }, model: m };
+}
+
+export async function openaiSpeech(f, key, { text, voice = 'alloy', out }) {
+  const req = (model) => f('https://api.openai.com/v1/audio/speech', {
+    method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model, voice, input: text, response_format: 'mp3' }), signal: T(120000)
+  });
+  let res = await req('gpt-4o-mini-tts');
+  if (res.status === 404 || res.status === 400) res = await req('tts-1-hd');
+  await writeFile(out, await binary(res, 'OpenAI Audio'));
+}
+
+export async function openaiImage(f, key, { prompt, out, size = '1536x1024' }) {
+  const ids = await openaiModels(f, key).catch(() => []);
+  const model = ids.find((id) => /^gpt-image/.test(id)) || 'gpt-image-1';
+  const body = await json(await f('https://api.openai.com/v1/images/generations', {
+    method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model, prompt, size, n: 1 }), signal: T(240000)
+  }), 'OpenAI Imágenes');
+  const item = body.data?.[0];
+  if (item?.b64_json) await writeFile(out, Buffer.from(item.b64_json, 'base64'));
+  else if (item?.url) await writeFile(out, await binary(await f(item.url, { signal: T(60000) }), 'OpenAI Imágenes'));
+  else throw new ProviderError('OpenAI Imágenes no devolvió una imagen.');
+}
+
+// ── ElevenLabs ─────────────────────────────────────────────────────────────────
+export const DEFAULT_VOICE = 'JBFqnCBsd6RMkjVDRZzb';
+
+export async function elevenSpeech(f, key, { text, voiceId = DEFAULT_VOICE, out, model = 'eleven_multilingual_v2' }) {
+  const res = await f(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`, {
+    method: 'POST', headers: { 'xi-api-key': key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, model_id: model }), signal: T(180000)
+  });
+  await writeFile(out, await binary(res, 'ElevenLabs'));
+}
+
+export async function elevenMusic(f, key, { prompt, seconds, out }) {
+  const ms = Math.min(600000, Math.max(10000, Math.round(seconds * 1000)));
+  const res = await f('https://api.elevenlabs.io/v1/music?output_format=mp3_44100_128', {
+    method: 'POST', headers: { 'xi-api-key': key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompt, music_length_ms: ms, force_instrumental: true }), signal: T(600000)
+  });
+  await writeFile(out, await binary(res, 'ElevenLabs Music'));
+  return ms / 1000;
+}
+
+// ── Google Veo (Gemini API) ────────────────────────────────────────────────────
+const GEMINI = 'https://generativelanguage.googleapis.com/v1beta';
+
+/** Busca en la cuenta los modelos Veo disponibles y elige la variante pedida (lite, fast o estándar). */
+export async function veoModel(f, key, variant = 'fast') {
+  const all = await cached(`veo:${keyId(key)}`, 3600e3, async () => {
+    const body = await json(await f(`${GEMINI}/models?pageSize=1000`, { headers: { 'x-goog-api-key': key }, signal: T(20000) }), 'Google AI');
+    return (body.models || []).map((m) => m.name).filter((n) => /veo/i.test(n));
+  });
+  if (!all.length) throw new ProviderError('Tu llave de Google AI no tiene acceso a Veo. Revisa que el proyecto tenga facturación activa.');
+  const score = (n) => (/3\.1/.test(n) ? 30 : /-3/.test(n) ? 20 : 10) + (/preview/.test(n) ? 0 : 1);
+  const kindOf = (n) => (/lite/.test(n) ? 'lite' : /fast/.test(n) ? 'fast' : 'standard');
+  const pick = (kind) => all.filter((n) => kindOf(n) === kind).sort((a, b) => score(b) - score(a))[0];
+  return pick(variant) || pick('fast') || pick('standard') || all[0];
+}
+
+export async function veoStart(f, key, { model, prompt, resolution = '1080p', seconds = 8, aspectRatio = '16:9', references = [] }) {
+  const name = model.startsWith('models/') ? model : `models/${model}`;
+  const instance = { prompt };
+  // Con imágenes de referencia Veo exige 8 s y personGeneration «allow_adult».
+  if (references.length) instance.referenceImages = references.map((r) => ({ image: { inlineData: { mimeType: r.mime, data: r.data } }, referenceType: 'asset' }));
+  const body = await json(await f(`${GEMINI}/${name}:predictLongRunning`, {
+    method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ instances: [instance], parameters: { aspectRatio, resolution, durationSeconds: references.length ? 8 : seconds, personGeneration: references.length ? 'allow_adult' : 'allow_all' } }),
+    signal: T(60000)
+  }), 'Veo');
+  if (!body.name) throw new ProviderError('Veo no devolvió una operación.');
+  return body.name;
+}
+
+/** Revisa una operación de Veo. Devuelve { done:false } o { done:true, uri } o lanza error si fue rechazada. */
+export async function veoPoll(f, key, op) {
+  const body = await json(await f(`${GEMINI}/${op}`, { headers: { 'x-goog-api-key': key }, signal: T(30000) }), 'Veo');
+  if (!body.done) return { done: false };
+  if (body.error) throw new ProviderError(`Veo: ${body.error.message || 'la generación falló'}`, { retryable: true });
+  const r = body.response?.generateVideoResponse || body.response || {};
+  const uri = r.generatedSamples?.[0]?.video?.uri || r.generatedVideos?.[0]?.video?.uri;
+  if (!uri) {
+    const reasons = (r.raiMediaFilteredReasons || r.raiFilteredReasons || []).join(' ');
+    throw new ProviderError(`Veo rechazó la escena por sus filtros de seguridad${reasons ? ': ' + reasons : ''}.`, { status: 'filtered' });
+  }
+  return { done: true, uri };
+}
+
+export async function veoDownload(f, key, uri, out) {
+  await writeFile(out, await binary(await f(uri, { headers: { 'x-goog-api-key': key }, redirect: 'follow', signal: T(300000) }), 'Veo'));
+}
+
+// ── Pixabay / Pexels (biblioteca de clips) ─────────────────────────────────────
+export async function stockClip(f, { provider, key, query, out, minSeconds = 5 }) {
+  let url;
+  if (provider === 'pixabay') {
+    const body = await json(await f(`https://pixabay.com/api/videos/?key=${encodeURIComponent(key)}&q=${encodeURIComponent(query.slice(0, 95))}&per_page=20&safesearch=true`, { signal: T(30000) }), 'Pixabay');
+    const hit = (body.hits || []).find((h) => h.duration >= minSeconds) || body.hits?.[0];
+    url = hit && (hit.videos?.large?.url || hit.videos?.medium?.url || hit.videos?.small?.url);
+  } else {
+    const body = await json(await f(`https://api.pexels.com/videos/search?query=${encodeURIComponent(query)}&per_page=15&orientation=landscape`, { headers: { Authorization: key }, signal: T(30000) }), 'Pexels');
+    const v = (body.videos || []).find((x) => x.duration >= minSeconds) || body.videos?.[0];
+    const file = v && (v.video_files || []).filter((x) => x.width >= 1280).sort((a, b) => a.width - b.width)[0];
+    url = file?.link;
+  }
+  if (!url) return false;
+  await writeFile(out, await binary(await f(url, { signal: T(300000) }), provider));
+  return true;
+}
