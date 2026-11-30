@@ -19,6 +19,7 @@ function fakeProviders() {
     if (u.host === 'api.openai.com') return h.authorization === 'Bearer sk-openai-buena' ? json(200, { data: [{}, {}, {}] }) : json(401, {});
     if (u.host === 'generativelanguage.googleapis.com') return h['x-goog-api-key'] === 'AIza-buena-llave' ? json(200, { models: [{ name: 'models/gemini-2.5-pro' }, { name: 'models/veo-3.1-generate-preview' }] }) : json(400, { error: { status: 'INVALID_ARGUMENT' } });
     if (u.host === 'api.elevenlabs.io') return h['xi-api-key'] === 'sk_eleven_restringida' ? json(401, { detail: { status: 'missing_permissions' } }) : json(401, { detail: { status: 'invalid_api_key' } });
+    if (u.host === 'pixabay.com') return u.searchParams.get('key') === 'pixabay-buena' ? json(200, { totalHits: 500, hits: [] }) : json(400, {});
     if (u.host === 'api.pexels.com') return h.authorization === 'pexels-buena-llave' ? json(200, { photos: [] }) : json(401, {});
     if (u.host === 'oauth2.googleapis.com' && u.pathname === '/token') {
       const p = new URLSearchParams(opts.body);
@@ -117,6 +118,8 @@ for (const [label, makeStore] of stores) test(`conexiones (${label}): llaves cif
   assert.equal(forced.data.providers.find((p) => p.id === 'openai').status, 'error');
   assert.equal((await owner('PUT', '/api/integrations/openai', { key: 'sk-openai-buena' })).data.providers.find((p) => p.id === 'openai').status, 'connected');
   assert.equal((await owner('DELETE', '/api/integrations/pexels')).status, 200);
+  assert.match((await owner('PUT', '/api/integrations/pixabay', { key: 'pixabay-mala-1' })).data.message, /Pixabay no reconoce/);
+  assert.equal((await owner('PUT', '/api/integrations/pixabay', { key: 'pixabay-buena' })).data.providers.find((p) => p.id === 'pixabay').status, 'connected');
   assert.equal((await editor('DELETE', '/api/integrations/openai')).status, 403);
 
   // YouTube sin cliente de Google

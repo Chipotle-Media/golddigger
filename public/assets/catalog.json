@@ -297,7 +297,20 @@
       "placeholder": "Llave de Pexels",
       "tools": [
         "Biblioteca de clips"
-      ]
+      ],
+      "note": "Pexels pausó la emisión de llaves nuevas. Si no tienes una, usa Pixabay."
+    },
+    {
+      "id": "pixabay",
+      "name": "Pixabay",
+      "purpose": "Biblioteca de clips, imágenes y música de uso libre",
+      "kind": "apikey",
+      "keyUrl": "https://pixabay.com/api/docs/",
+      "placeholder": "Llave de Pixabay",
+      "tools": [
+        "Biblioteca de clips"
+      ],
+      "keyHelp": "Inicia sesión en Pixabay y abre la documentación de la API: tu llave aparece ahí, en la sección «Parameters»."
     },
     {
       "id": "youtube",

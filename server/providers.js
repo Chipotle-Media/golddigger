@@ -43,6 +43,12 @@ export const TESTS = {
     if (r.status === 401 && JSON.stringify(r.body || {}).includes('missing_permissions')) return { ok: true, label: 'Llave válida (permisos restringidos)' };
     return { ok: false, error: rejected('ElevenLabs', r) };
   },
+  async pixabay(key, f) {
+    // Pixabay recibe la llave en la URL; la llamada solo ocurre en el servidor y no se registra.
+    const r = await call(f, `https://pixabay.com/api/videos/?key=${encodeURIComponent(key)}&q=nature&per_page=3`, {});
+    if (!r.ok) return { ok: false, error: r.status === 400 ? 'Pixabay no reconoce la llave. Cópiala de nuevo desde la documentación de su API.' : rejected('Pixabay', r) };
+    return { ok: true, label: 'Biblioteca de clips disponible' };
+  },
   async pexels(key, f) {
     const r = await call(f, 'https://api.pexels.com/v1/search?query=nature&per_page=1', { Authorization: key });
     if (!r.ok) return { ok: false, error: rejected('Pexels', r) };

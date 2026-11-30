@@ -16,9 +16,10 @@
   /** ¿La herramienta del flujo tiene su proveedor conectado? Las herramientas internas siempre están listas. */
   gd.toolReady = (tool) => {
     if (gd.catalog.builtinTools.includes(tool)) return true;
-    const p = gd.catalog.providers.find((x) => x.tools.includes(tool));
-    if (!p) return true;
-    return state(p.id).status === 'connected';
+    const providers = gd.catalog.providers.filter((x) => x.tools.includes(tool));
+    if (!providers.length) return true;
+    // Basta con un proveedor conectado (p. ej. Pexels o Pixabay para la biblioteca de clips).
+    return providers.some((p) => state(p.id).status === 'connected');
   };
 
   gd.loadIntegrations = async () => {
@@ -29,11 +30,11 @@
   // ── Vista ──────────────────────────────────────────────────────────────────
   function keyCard(p) {
     const s = state(p.id), manage = gd.integrations.canManage, { esc, button } = ui();
-    const meta = s.status === 'disconnected' ? `<p>${esc(p.purpose)}</p>`
+    const meta = s.status === 'disconnected' ? `<p>${esc(p.purpose)}</p>${p.note ? `<p class="gd-note">${esc(p.note)}</p>` : ''}`
       : `<p>${esc(p.purpose)}</p><div class="gd-details"><div><span>Llave</span><b>${esc(s.secretHint || '')}</b></div>${s.accountLabel ? `<div><span>Cuenta</span><b>${esc(s.accountLabel)}</b></div>` : ''}<div><span>Última prueba</span><b>${esc(when(s.lastCheckedAt))}</b></div>${s.updatedBy ? `<div><span>Configuró</span><b>${esc(s.updatedBy)}</b></div>` : ''}</div>${s.lastError ? `<p class="gd-error">${esc(s.lastError)}</p>` : ''}`;
     const form = open === p.id ? `<form class="gd-form gd-keyform" data-provider="${p.id}" novalidate>
         <label class="wide">Llave de API<input name="key" type="password" autocomplete="off" spellcheck="false" placeholder="${esc(p.placeholder || '')}" required></label>
-        <p class="wide"><a href="${esc(p.keyUrl)}" target="_blank" rel="noopener noreferrer">Obtener una llave en ${esc(p.name)} ↗</a> · Se guarda cifrada en el servidor y no se vuelve a mostrar.</p>
+        <p class="wide"><a href="${esc(p.keyUrl)}" target="_blank" rel="noopener noreferrer">Obtener una llave en ${esc(p.name)} ↗</a> · Se guarda cifrada en el servidor y no se vuelve a mostrar.${p.keyHelp ? ' ' + esc(p.keyHelp) : ''}</p>
         <p class="gd-error" role="alert"></p>
         <div class="wide gd-flex"><button class="gd-action" type="submit">Probar y guardar</button><button type="button" class="gd-button" data-act="key-force" hidden>Guardar de todos modos</button>${button('Cancelar', 'key-cancel')}</div>
       </form>` : '';
