@@ -148,8 +148,14 @@
     modal(`<div class="gd-panelhead"><div><h2>Nueva pieza</h2><p>Se produce con el flujo guardado de la campaña.</p></div>${button('Cerrar', 'close')}</div>
       <form id="pd-form" class="gd-form" novalidate>
         <label class="wide">Campaña<select name="campaignId">${gd.campaigns.map((c) => `<option value="${c.id}" ${c.id === pick.id ? 'selected' : ''}>${esc(c.name)} · ${esc(gd.channels.find((ch) => ch.id === c.channelId)?.name || '')}</option>`).join('')}</select></label>
-        <label class="wide">Tema (opcional)<input name="topic" maxlength="200" placeholder="Déjalo vacío y la investigación propone uno"></label>
-        <label>Duración<select name="targetSeconds">${[[120, '2 min'], [150, '2.5 min'], [180, '3 min'], [210, '3.5 min'], [240, '4 min'], [360, '6 min'], [480, '8 min']].map(([v, l]) => `<option value="${v}" ${v === 180 ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label class="wide">Guion<select name="scriptMode"><option value="ia">Lo escribe Claude</option><option value="propio">Tengo mi guion</option></select></label>
+        <div class="wide pd-own" hidden>
+          <label>Tu guion<textarea name="ownScript" rows="12" maxlength="30000" placeholder="# Título del video&#10;&#10;Primer párrafo de narración. Se lee tal cual lo escribas.&#10;Visual: lo que quieres que se vea en este párrafo (opcional)&#10;&#10;Segundo párrafo…"></textarea></label>
+          <div class="gd-flex"><label>O sube un archivo (.txt o .md)<input type="file" name="scriptFile" accept=".txt,.md,text/plain,text/markdown"></label><span class="gd-note" id="pd-own-count"></span></div>
+          <p class="gd-note">Se narra palabra por palabra. Separa los bloques con una línea en blanco; si un bloque lleva «Visual: …» o una nota [entre corchetes], las escenas de ese bloque la siguen. Si no, Claude propone las tomas con tu Dirección visual. La duración sale del largo del texto (~150 palabras por minuto).</p>
+        </div>
+        <label class="wide pd-ia">Tema (opcional)<input name="topic" maxlength="200" placeholder="Déjalo vacío y la investigación propone uno"></label>
+        <label class="pd-ia">Duración<select name="targetSeconds">${[[120, '2 min'], [150, '2.5 min'], [180, '3 min'], [210, '3.5 min'], [240, '4 min'], [360, '6 min'], [480, '8 min']].map(([v, l]) => `<option value="${v}" ${v === 180 ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
         <label>Resolución<select name="resolution"><option value="1080p">1080p</option><option value="720p">720p</option></select></label>
         <label class="wide pd-veo">Escenas<select name="sceneMode"><option value="mixto">Mixto: Veo en el gancho y con el personaje, imágenes en movimiento en el resto (recomendado)</option><option value="veo">Todo con Veo (máxima calidad, más caro)</option><option value="imagenes">Solo imágenes en movimiento (lo más barato)</option></select></label>
         <label class="pd-veo">Modelo de Veo<select name="veoModel"><option value="fast">Veo Fast (recomendado)</option><option value="standard">Veo estándar (máxima calidad)</option><option value="lite">Veo Lite (más barato)</option></select></label>
@@ -160,10 +166,28 @@
       </form>`);
     const form = document.getElementById('pd-form');
     let lastEstimate = null, touchedLimit = false;
+    const own = () => form.scriptMode.value === 'propio';
+    const syncMode = () => {
+      form.querySelector('.pd-own').hidden = !own();
+      form.querySelectorAll('.pd-ia').forEach((el) => { el.hidden = own(); });
+      const words = form.ownScript.value.trim().split(/\s+/).filter(Boolean).length;
+      document.getElementById('pd-own-count').textContent = words ? `${words.toLocaleString('es-MX')} palabras · ≈ ${Math.max(0.5, Math.round(words / 150 * 2) / 2)} min` : '';
+    };
+    form.scriptMode.addEventListener('change', syncMode);
+    form.ownScript.addEventListener('input', () => { syncMode(); clearTimeout(estTimer); estTimer = setTimeout(update, 600); });
+    form.scriptFile.addEventListener('change', () => {
+      const file = form.scriptFile.files[0];
+      if (!file) return;
+      if (file.size > 120000) { gd.notify('El archivo es muy grande: el guion admite hasta 30,000 caracteres.'); return; }
+      const reader = new FileReader();
+      reader.onload = () => { form.ownScript.value = String(reader.result).slice(0, 30000); syncMode(); update(); };
+      reader.readAsText(file);
+    });
     form.costLimit.addEventListener('input', () => { touchedLimit = true; });
     const update = async () => {
       const box = document.getElementById('pd-estimate');
       if (!box) return;
+      if (own() && !form.ownScript.value.trim()) { box.innerHTML = '<p class="gd-note">Pega o sube tu guion para calcular la duración y el costo.</p>'; return; }
       try {
         const r = await gd.api.post('/api/productions/estimate', bodyOf(form));
         lastEstimate = r;
@@ -171,9 +195,11 @@
         form.veoModel.closest('label').hidden = !r.usesVeo || form.sceneMode.value === 'imagenes';
         if (!touchedLimit) form.costLimit.value = Math.max(Math.ceil(r.estimate.total * 1.25), Math.ceil(r.suggestedLimit));
         const ch = r.channel;
+        const os = r.ownScript;
         box.innerHTML = `<div class="pd-estimate"><strong>Costo estimado: ${money(r.estimate.total)} USD</strong><ul>${r.estimate.items.map((i) => `<li>${esc(i.label)}${i.included ? ' <span class="gd-note">(créditos de tu plan)</span>' : ''} <b>${money(i.usd)}</b></li>`).join('')}</ul>
           ${r.estimate.fromCredits ? `<p>De esto, <b>${money(r.estimate.fromCredits)}</b> sale de los créditos de tu plan de ElevenLabs. Pago aparte estimado: <b>${money(r.estimate.extra)} USD</b>.</p>` : ''}
-          <p>${r.estimate.scenes} escenas de 8 s. Si el gasto llega al límite, la pieza se detiene antes de pagar más.</p>
+          ${os ? `<p>Tu guion: <b>${os.words.toLocaleString('es-MX')} palabras</b> → ${os.scenes} escenas, ≈ ${Math.round(os.seconds / 6) / 10} min${os.title ? ` · «${esc(os.title)}»` : ''}${os.notes ? ` · ${os.notes} bloque(s) con nota visual` : ''}.</p>` : ''}
+          <p>${r.estimate.scenes} escenas de ~8 s. Si el gasto llega al límite, la pieza se detiene antes de pagar más.</p>
           <p>Dirección visual: ${r.visual.type ? esc(r.visual.type) + (r.visual.character ? ' · personaje «' + esc(r.visual.character) + '»' : '') + ` · ${r.visual.refs} referencia(s)` : 'sin definir (puedes definirla en la campaña → Dirección visual)'}${r.visual.refs && form.veoModel.value === 'lite' ? ' · <b>Veo Lite no usa referencias</b>' : ''}</p>
           ${r.publishes ? (ch?.connected ? `<p>Al final se sube en <b>privado</b> a «${esc(ch.name)}», después de tu aprobación en Control de calidad.</p>` : `<p class="gd-error">El canal «${esc(ch?.name || '')}» no está conectado con YouTube: conéctalo en Conexiones o cambia la Publicación a «Manual».</p>`) : '<p>La publicación es manual: podrás descargar el video.</p>'}</div>`;
       } catch (err) { box.innerHTML = `<p class="gd-error">${esc(err.message)}</p>`; }
@@ -196,6 +222,7 @@
   }
   const bodyOf = (form) => ({
     campaignId: Number(form.campaignId.value), topic: form.topic.value, targetSeconds: Number(form.targetSeconds.value),
+    ownScript: form.scriptMode.value === 'propio' ? form.ownScript.value : '',
     resolution: form.resolution.value, veoModel: form.veoModel.value, sceneMode: form.sceneMode.value, costLimit: Number(form.costLimit.value)
   });
 

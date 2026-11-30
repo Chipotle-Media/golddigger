@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import { estimate, SCENE_MODES } from './engine/pricing.js';
 import { upgradeNodes } from './catalog.js';
+import { parseOwnScript, MAX_SCRIPT_CHARS } from './engine/script.js';
 
 const FILES = { 'final.mp4': 'video/mp4', 'thumb.jpg': 'image/jpeg', 'captions.srt': 'application/x-subrip' };
 const SCENE_FILE = /^scenes\/scene_\d{2}\.mp4$/;
@@ -12,12 +13,23 @@ export function registerProductionRoutes(route, { store, engine, HttpError, read
   const intId = (s) => { const n = Number(s); if (!Number.isSafeInteger(n) || n < 1) throw new HttpError(404, 'No encontrado.'); return n; };
 
   function readSettings(body) {
-    const targetSeconds = Math.round(Number(body.targetSeconds) || 180);
+    let targetSeconds = Math.round(Number(body.targetSeconds) || 180);
+    let own = null;
+    if (typeof body.ownScript === 'string' && body.ownScript.trim()) {
+      if (body.ownScript.length > MAX_SCRIPT_CHARS) throw new HttpError(400, `El guion es demasiado largo (máximo ${MAX_SCRIPT_CHARS.toLocaleString('es-MX')} caracteres).`, { field: 'ownScript' });
+      own = parseOwnScript(body.ownScript);
+      if (own.scenes.length < 2) throw new HttpError(400, 'El guion es muy corto: escribe al menos dos o tres oraciones de narración.', { field: 'ownScript' });
+      targetSeconds = own.seconds;
+      if (targetSeconds > 900) throw new HttpError(400, `Tu guion dura unos ${Math.round(targetSeconds / 60)} min; el máximo por pieza es 15 min.`, { field: 'ownScript' });
+      targetSeconds = Math.max(30, targetSeconds);
+    }
     if (targetSeconds < 30 || targetSeconds > 900) throw new HttpError(400, 'La duración debe estar entre 30 segundos y 15 minutos.', { field: 'targetSeconds' });
     const resolution = body.resolution === '720p' ? '720p' : '1080p';
     const veoModel = ['lite', 'fast', 'standard'].includes(body.veoModel) ? body.veoModel : 'fast';
     const sceneMode = SCENE_MODES.includes(body.sceneMode) ? body.sceneMode : 'mixto';
-    return { targetSeconds, settings: { resolution, veoModel, sceneMode } };
+    const settings = { resolution, veoModel, sceneMode };
+    if (own) Object.assign(settings, { ownScript: body.ownScript.trim(), scenes: own.scenes.length });
+    return { targetSeconds, settings, own };
   }
 
   async function flowFor(ws, campaignId) {
@@ -32,7 +44,7 @@ export function registerProductionRoutes(route, { store, engine, HttpError, read
   route('POST', '/api/productions/estimate', async ({ req, session }) => {
     const body = await readJson(req);
     const { campaign, nodes } = await flowFor(session.workspace.id, intId(body.campaignId));
-    const { targetSeconds, settings } = readSettings(body);
+    const { targetSeconds, settings, own } = readSettings(body);
     const channel = campaign.channelId ? await store.getChannel(session.workspace.id, campaign.channelId) : null;
     const publishes = nodes.some((n) => n.type === 'Publicación' && n.tool === 'YouTube API');
     return {
@@ -40,7 +52,8 @@ export function registerProductionRoutes(route, { store, engine, HttpError, read
       usesVeo: nodes.some((n) => n.type === 'Escenas' && n.tool === 'Google Veo (API)'),
       channel: channel ? { id: channel.id, name: channel.name, connected: channel.connected } : null,
       publishes, suggestedLimit: Math.max(campaign.maxPerPiece || 0, 1),
-      visual: { type: campaign.visual?.type || null, refs: (campaign.visual?.refs || []).length, character: campaign.visual?.character?.name || null }
+      visual: { type: campaign.visual?.type || null, refs: (campaign.visual?.refs || []).length, character: campaign.visual?.character?.name || null },
+      ownScript: own ? { title: own.title, scenes: own.scenes.length, words: own.words, seconds: targetSeconds, notes: own.scenes.filter((s) => s.note && !s.continues).length } : null
     };
   });
 
@@ -48,7 +61,7 @@ export function registerProductionRoutes(route, { store, engine, HttpError, read
     const body = await readJson(req);
     const ws = session.workspace.id;
     const { campaign, nodes, version } = await flowFor(ws, intId(body.campaignId));
-    const { targetSeconds, settings } = readSettings(body);
+    const { targetSeconds, settings, own } = readSettings(body);
     const costLimit = Math.round(Number(body.costLimit) * 100) / 100;
     if (!Number.isFinite(costLimit) || costLimit <= 0 || costLimit > 2000) throw new HttpError(400, 'Define un límite de costo entre $0.01 y $2,000 USD.', { field: 'costLimit' });
     const est = estimate({ nodes, targetSeconds, settings });
@@ -59,7 +72,7 @@ export function registerProductionRoutes(route, { store, engine, HttpError, read
     }
     const active = (await store.listProductions(ws, { limit: 100 })).filter((p) => ['queued', 'running'].includes(p.status)).length;
     if (active >= 3) throw new HttpError(409, 'Ya hay 3 piezas en cola. Espera a que avancen.');
-    const topic = typeof body.topic === 'string' ? body.topic.trim().slice(0, 200) : '';
+    const topic = own?.title || (typeof body.topic === 'string' ? body.topic.trim().slice(0, 200) : '') || (own ? own.scenes[0].narration.slice(0, 120) : '');
     const p = await store.createProduction(ws, {
       campaignId: campaign.id, channelId: campaign.channelId, workflowVersion: version, nodes, topic, targetSeconds,
       settings: { ...settings, visual: campaign.visual || {} }, costLimit, createdBy: session.user.id

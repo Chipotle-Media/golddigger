@@ -89,6 +89,10 @@ for (const [label, makeStore] of stores) test(`producción de punta a punta (${l
       if (/investigador/.test(sys)) out = { topic: 'La ciudad perdida de prueba', angle: 'Un enfoque nuevo', keyFacts: ['Dato 1'], sources: ['Fuente'], warnings: [] };
       else if (/guionista/.test(sys)) out = { title: 'La ciudad perdida', style: 'warm documentary', scenes: scenesOf(n) };
       else if (/verificador/.test(sys)) out = { approved: true, issues: ['Ajuste menor'], script: { title: 'La ciudad perdida (revisado)', style: 'warm documentary', scenes: scenesOf(4) } };
+      else if (/director de fotografía/.test(sys)) {
+        const k = Number(/exactamente (\d+):/.exec(userMsg)[1]);
+        out = { title: 'No debe usarse', style: 'foggy coast', scenes: Array.from({ length: k }, (_, i) => ({ visual: `Lighthouse shot ${i + 1}`, keywords: 'lighthouse fog', character: /Archivista/.test(userMsg.split('\n').find((l) => l.startsWith(`${i + 1}. `)) || '') })) };
+      }
       else if (/especialista en YouTube/.test(sys)) out = { title: 'La ciudad que desapareció <del mapa>', description: 'Resumen.\n0:00 Inicio\n0:10 Historia', tags: ['historia', 'misterio'], categoryId: '27' };
       else out = { result: 'ok' };
       if (isOpenAI) return json(200, { choices: [{ message: { content: JSON.stringify(out) } }], usage: { prompt_tokens: 800, completion_tokens: 300 } });
@@ -277,4 +281,19 @@ for (const [label, makeStore] of stores) test(`producción de punta a punta (${l
   assert.equal(imageBodies.length, 1 + 2 + 1);
   assert.match(waiting2.steps.find((st) => st.type === 'Escenas').summary, /2 escenas con Veo y 2 con imágenes/);
   assert.equal((await call('POST', `/api/productions/${tight.id}/cancel`, {})).data.production.status, 'canceled');
+
+  // Guion propio: se narra tal cual, sin investigación, y Claude solo describe las tomas.
+  const mine = '# El faro que nadie enciende\n\nEn 1911, el faro de Isla Negra se apagó por última vez. Nadie volvió a subir sus escaleras.\nVisual: faro abandonado al atardecer\n\n[El Archivista abre una caja]\nEl Archivista encontró la bitácora del último guardián. ¿Qué vio esa noche?';
+  const estOwn = (await call('POST', '/api/productions/estimate', { campaignId: campaign.id, ownScript: mine, sceneMode: 'imagenes' })).data;
+  assert.equal(estOwn.ownScript.title, 'El faro que nadie enciende');
+  assert.equal(estOwn.ownScript.notes, 2);
+  assert.equal(estOwn.estimate.scenes, estOwn.ownScript.scenes);
+  const ownP = (await call('POST', '/api/productions', { campaignId: campaign.id, ownScript: mine, sceneMode: 'imagenes', costLimit: 20 })).data.production;
+  engine.kick();
+  const ownDone = await until(async () => { const p = (await call('GET', `/api/productions/${ownP.id}`)).data.production; return ['failed', 'awaiting_approval', 'done'].includes(p.status) ? p : null; });
+  assert.equal(ownDone.status, 'awaiting_approval', ownDone.error || '');
+  assert.equal(ownDone.steps.find((st) => st.type === 'Investigación').status, 'skipped');
+  assert.equal(ownDone.title, 'La ciudad que desapareció del mapa'); // el título final lo proponen los metadatos
+  assert.equal(ownDone.scenes.map((x) => x.narration).join(' '), 'En 1911, el faro de Isla Negra se apagó por última vez. Nadie volvió a subir sus escaleras. El Archivista encontró la bitácora del último guardián. ¿Qué vio esa noche?');
+  assert.match(ownDone.steps.find((st) => st.type === 'Revisión').summary, /tu texto se conserva/);
 });

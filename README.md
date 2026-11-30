@@ -118,6 +118,15 @@ Google: publica la pantalla de consentimiento («En producción») para que los 
 - Los archivos se guardan en `/opt/golddigger/data/productions/<id>/`. El VPS necesita `ffmpeg` (`actualizar.sh` lo instala si falta).
 - Escenas, modo **mixto** (predeterminado): Veo en el gancho (2 primeras escenas) y en las escenas con personaje, hasta el 30 %. El resto son imágenes de Gemini con movimiento. Un video de 3 min cuesta unos $10, de los que ~$3 salen de los créditos de ElevenLabs. También hay «Todo con Veo» (~$25) y «Solo imágenes» (~$4).
 
+### Guion propio
+
+En **Nueva pieza → Guion → Tengo mi guion** pegas o subes un .txt o .md. El texto se narra palabra por palabra y se divide en escenas de unas 18 palabras. Se aceptan estos elementos:
+- `# Título`;
+- notas `Visual: …` o `[entre corchetes]` por bloque;
+- encabezados `ESCENA 1`, que se ignoran.
+
+Claude solo describe las tomas. La revisión hace observaciones, pero no reescribe el texto. La duración sale del largo del texto, a unas 150 palabras por minuto.
+
 ### Dirección visual
 
 Cada campaña tiene **Dirección visual** con estos campos:

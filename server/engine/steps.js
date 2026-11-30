@@ -3,6 +3,7 @@ import path from 'node:path';
 import * as C from './clients.js';
 import * as M from './media.js';
 import * as yt from '../youtube.js';
+import { parseOwnScript } from './script.js';
 import { PRICES, SCENE_SECONDS, sceneCount, tokenCost, veoCap, veoRate } from './pricing.js';
 
 /**
@@ -65,6 +66,46 @@ async function llm(ctx, { system, prompt, maxTokens }) {
   return r.data;
 }
 
+/** Guion propio: se divide en escenas sin tocar el texto; Claude solo escribe las tomas (o se usan las notas del equipo). */
+async function ownScript(ctx) {
+  const own = parseOwnScript(ctx.production.settings.ownScript);
+  if (own.scenes.length < 2) throw new StepError('El guion propio es muy corto.');
+  const v = visualOf(ctx);
+  const charName = v.character?.name?.toLowerCase();
+  let shots = null, title = own.title, style = '';
+  if (ctx.node.tool !== 'Manual') {
+    const r = await llm(ctx, {
+      maxTokens: 12000,
+      system: 'Eres director de fotografía de videos de YouTube. Para cada fragmento de narración (que NO debes cambiar) describes la toma que lo acompaña, para un generador de video.',
+      prompt: `${brief(ctx)}\n\nNarración por escena (${own.scenes.length} escenas). «Nota» es lo que el equipo pidió ver; respétala:\n` +
+        own.scenes.map((s, i) => `${i + 1}. ${s.narration}${s.note ? `  [Nota${s.continues ? ' (continúa)' : ''}: ${s.note}]` : ''}`).join('\n') +
+        `\n\nPara CADA escena, en el mismo orden y exactamente ${own.scenes.length}:\n` +
+        '- "visual": la toma en INGLÉS (sujeto, acción, encuadre, movimiento de cámara, luz). Sin texto en pantalla, logotipos ni personas reales conocidas. Si la escena continúa la nota anterior, varía el encuadre.\n' +
+        '- "keywords": 2 a 4 palabras en inglés para buscar un clip de stock.\n' +
+        '- "character": true si aparece el personaje recurrente (nómbralo sin describir su físico).\n' +
+        `${own.title ? '' : '- "title": un título provisional en español.\n'}- "style": una frase en inglés con el estilo visual común.\n\n` +
+        'Devuelve: {"title": "...", "style": "...", "scenes": [{"visual": "...", "keywords": "...", "character": false}]}'
+    });
+    if (Array.isArray(r.scenes) && r.scenes.length === own.scenes.length) shots = r.scenes;
+    else throw new StepError(`Claude describió ${r.scenes?.length || 0} tomas para ${own.scenes.length} escenas.`, { retryable: true });
+    title = title || String(r.title || '').trim().slice(0, 100);
+    style = String(r.style || '').trim();
+  }
+  const scenes = own.scenes.map((s, i) => {
+    const shot = shots?.[i] || {};
+    const visual = String(shot.visual || s.note || s.narration).trim();
+    return {
+      narration: s.narration, visual,
+      keywords: String(shot.keywords || '').trim() || s.narration.split(/\s+/).slice(0, 3).join(' '),
+      character: shot.character === true || Boolean(charName && `${s.note} ${visual}`.toLowerCase().includes(charName))
+    };
+  });
+  ctx.data.script = { title: title || ctx.production.topic || 'Guion propio', style, scenes, own: true };
+  ctx.data.scenes = scenes.map((s) => ({ ...s }));
+  await ctx.setProduction({ title: ctx.data.script.title });
+  return { summary: `Guion propio: ${scenes.length} escenas · ${own.words} palabras · «${ctx.data.script.title}»` };
+}
+
 const manualSkip = (what) => ({ skipped: true, summary: `${what}: paso manual, se omite en la producción automática.` });
 
 function normalizeScript(s, minScenes) {
@@ -79,6 +120,7 @@ function normalizeScript(s, minScenes) {
 export const EXECUTORS = {
   async 'Investigación'(ctx) {
     if (ctx.node.tool === 'Manual') return manualSkip('Investigación');
+    if (ctx.production.settings?.ownScript) return { skipped: true, summary: 'Guion propio: no hace falta investigar el tema.' };
     const prev = ctx.data.previousTitles?.length ? `\nNo repitas estos temas ya producidos: ${ctx.data.previousTitles.join(' · ')}` : '';
     const r = await llm(ctx, {
       system: 'Eres investigador editorial de un canal de YouTube en español. Propones temas con potencial de audiencia y datos verificables.',
@@ -91,6 +133,7 @@ export const EXECUTORS = {
   },
 
   async 'Guion'(ctx) {
+    if (ctx.production.settings?.ownScript) return ownScript(ctx);
     if (ctx.node.tool === 'Manual') throw new StepError('El guion es necesario para producir el video; elige Claude en este paso.');
     const n = sceneCount(ctx.production.targetSeconds);
     const research = ctx.data.research ? `\nInvestigación previa: ${JSON.stringify(ctx.data.research)}` : '';
@@ -116,6 +159,17 @@ export const EXECUTORS = {
 
   async 'Revisión'(ctx) {
     if (ctx.node.tool === 'Manual' || !ctx.data.script) return manualSkip('Revisión');
+    if (ctx.production.settings?.ownScript) {
+      // El texto es del equipo: solo se revisa y se avisa; no se reescribe.
+      const r = await llm(ctx, {
+        system: 'Eres editor y verificador de hechos de un canal de YouTube en español. Señalas errores de datos, frases confusas o riesgos, sin reescribir el texto.',
+        prompt: `${brief(ctx)}\n\nGuion escrito por el equipo:\n${ctx.data.script.scenes.map((s, i) => `${i + 1}. ${s.narration}`).join('\n')}\n\n` +
+          'Revisa hechos, claridad y que sea apto para YouTube (sin afirmaciones peligrosas o difamatorias). No reescribas: solo observaciones concretas con el número de escena.\n' +
+          'Devuelve: {"approved": true|false, "issues": ["Escena 3: observación"]}'
+      });
+      ctx.data.review = { approved: r.approved !== false, issues: Array.isArray(r.issues) ? r.issues.map(String).slice(0, 20) : [] };
+      return { summary: `${ctx.data.review.issues.length} observaciones · tu texto se conserva tal cual` };
+    }
     const r = await llm(ctx, {
       maxTokens: 12000,
       system: 'Eres editor y verificador de hechos de un canal de YouTube en español. Corriges errores, exageraciones y frases poco naturales sin cambiar la estructura.',
@@ -279,7 +333,8 @@ export const EXECUTORS = {
     else {
       const d = await M.duration(final);
       const target = ctx.production.targetSeconds;
-      if (d < target * 0.5 || d > target * 1.7) problems.push(`Duración fuera de rango: ${Math.round(d)} s para un objetivo de ${target} s.`);
+      // Con guion propio la duración la marca el texto, no un objetivo.
+      if (!ctx.production.settings?.ownScript && (d < target * 0.5 || d > target * 1.7)) problems.push(`Duración fuera de rango: ${Math.round(d)} s para un objetivo de ${target} s.`);
       if (!(await M.hasAudio(final))) problems.push('El video no tiene audio.');
     }
     if (!ctx.data.meta?.title) problems.push('Faltan título y descripción.');
