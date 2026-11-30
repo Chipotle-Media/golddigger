@@ -8,9 +8,11 @@ import { parseOwnScript, MAX_SCRIPT_CHARS } from './engine/script.js';
 const FILES = { 'final.mp4': 'video/mp4', 'thumb.jpg': 'image/jpeg', 'captions.srt': 'application/x-subrip' };
 const SCENE_FILE = /^scenes\/scene_\d{2}\.mp4$/;
 
-/** Rutas del motor de producción: estimar, iniciar, seguir, aprobar, reintentar, cancelar y descargar archivos. */
-export function registerProductionRoutes(route, { store, engine, HttpError, readJson }) {
-  const intId = (s) => { const n = Number(s); if (!Number.isSafeInteger(n) || n < 1) throw new HttpError(404, 'No encontrado.'); return n; };
+/**
+ * Crear piezas: lo usan la ruta de «Nueva pieza» y el piloto automático, con las mismas validaciones.
+ * `HttpError(status, message, extra)` es la clase de error del que llama.
+ */
+export function productionStarter({ store, engine, HttpError }) {
 
   function readSettings(body) {
     let targetSeconds = Math.round(Number(body.targetSeconds) || 180);
@@ -41,6 +43,40 @@ export function registerProductionRoutes(route, { store, engine, HttpError, read
     return { campaign, nodes, version: wf?.version || 0 };
   }
 
+
+  async function start(ws, campaignId, body, { createdBy = null, extra = {}, skipApproval = false } = {}) {
+    const { campaign, nodes, version } = await flowFor(ws, campaignId);
+    // Con publicación automática, el control de calidad no se detiene a esperar aprobación.
+    const runNodes = skipApproval ? nodes.map((n) => ({ ...n, approval: false })) : nodes;
+    const { targetSeconds, settings, own } = readSettings(body);
+    const costLimit = Math.round(Number(body.costLimit) * 100) / 100;
+    if (!Number.isFinite(costLimit) || costLimit <= 0 || costLimit > 2000) throw new HttpError(400, 'Define un límite de costo entre $0.01 y $2,000 USD.', { field: 'costLimit' });
+    const est = estimate({ nodes, targetSeconds, settings });
+    if (costLimit < est.total) throw new HttpError(400, `El límite ($${costLimit}) es menor que el costo estimado ($${est.total}). Súbelo para que la pieza pueda terminarse.`, { field: 'costLimit' });
+    const channel = campaign.channelId ? await store.getChannel(ws, campaign.channelId) : null;
+    if (nodes.some((n) => n.type === 'Publicación' && n.tool === 'YouTube API') && !channel?.connected) {
+      throw new HttpError(409, `El canal «${channel?.name || 'de la campaña'}» no está conectado con YouTube. Conéctalo en Conexiones o cambia la Publicación a «Manual» en el flujo.`);
+    }
+    const active = (await store.listProductions(ws, { limit: 100 })).filter((p) => ['queued', 'running'].includes(p.status)).length;
+    if (active >= 3) throw new HttpError(409, 'Ya hay 3 piezas en cola. Espera a que avancen.');
+    const topic = own?.title || (typeof body.topic === 'string' ? body.topic.trim().slice(0, 200) : '') || (own ? own.scenes[0].narration.slice(0, 120) : '');
+    const p = await store.createProduction(ws, {
+      campaignId: campaign.id, channelId: campaign.channelId, workflowVersion: version, nodes: runNodes, topic, targetSeconds,
+      settings: { ...settings, ...extra, visual: campaign.visual || {} }, costLimit, createdBy
+    });
+    engine.kick();
+    return p;
+  }
+
+  return { readSettings, flowFor, start };
+}
+
+/** Rutas del motor de producción: estimar, iniciar, seguir, aprobar, reintentar, cancelar y descargar archivos. */
+export function registerProductionRoutes(route, { store, engine, HttpError, readJson }) {
+  const intId = (s) => { const n = Number(s); if (!Number.isSafeInteger(n) || n < 1) throw new HttpError(404, 'No encontrado.'); return n; };
+  const starter = productionStarter({ store, engine, HttpError });
+  const { readSettings, flowFor } = starter;
+
   route('POST', '/api/productions/estimate', async ({ req, session }) => {
     const body = await readJson(req);
     const { campaign, nodes } = await flowFor(session.workspace.id, intId(body.campaignId));
@@ -59,25 +95,7 @@ export function registerProductionRoutes(route, { store, engine, HttpError, read
 
   route('POST', '/api/productions', async ({ req, res, session }) => {
     const body = await readJson(req);
-    const ws = session.workspace.id;
-    const { campaign, nodes, version } = await flowFor(ws, intId(body.campaignId));
-    const { targetSeconds, settings, own } = readSettings(body);
-    const costLimit = Math.round(Number(body.costLimit) * 100) / 100;
-    if (!Number.isFinite(costLimit) || costLimit <= 0 || costLimit > 2000) throw new HttpError(400, 'Define un límite de costo entre $0.01 y $2,000 USD.', { field: 'costLimit' });
-    const est = estimate({ nodes, targetSeconds, settings });
-    if (costLimit < est.total) throw new HttpError(400, `El límite ($${costLimit}) es menor que el costo estimado ($${est.total}). Súbelo para que la pieza pueda terminarse.`, { field: 'costLimit' });
-    const channel = campaign.channelId ? await store.getChannel(ws, campaign.channelId) : null;
-    if (nodes.some((n) => n.type === 'Publicación' && n.tool === 'YouTube API') && !channel?.connected) {
-      throw new HttpError(409, `El canal «${channel?.name || 'de la campaña'}» no está conectado con YouTube. Conéctalo en Conexiones o cambia la Publicación a «Manual» en el flujo.`);
-    }
-    const active = (await store.listProductions(ws, { limit: 100 })).filter((p) => ['queued', 'running'].includes(p.status)).length;
-    if (active >= 3) throw new HttpError(409, 'Ya hay 3 piezas en cola. Espera a que avancen.');
-    const topic = own?.title || (typeof body.topic === 'string' ? body.topic.trim().slice(0, 200) : '') || (own ? own.scenes[0].narration.slice(0, 120) : '');
-    const p = await store.createProduction(ws, {
-      campaignId: campaign.id, channelId: campaign.channelId, workflowVersion: version, nodes, topic, targetSeconds,
-      settings: { ...settings, visual: campaign.visual || {} }, costLimit, createdBy: session.user.id
-    });
-    engine.kick();
+    const p = await starter.start(session.workspace.id, intId(body.campaignId), body, { createdBy: session.user.id });
     res.statusCode = 201;
     return { production: p };
   });

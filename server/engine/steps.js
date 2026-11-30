@@ -4,6 +4,7 @@ import * as C from './clients.js';
 import * as M from './media.js';
 import * as yt from '../youtube.js';
 import { parseOwnScript } from './script.js';
+import { parseRefs, findOutliers } from './inspiration.js';
 import { PRICES, SCENE_SECONDS, sceneCount, tokenCost, veoCap, veoRate } from './pricing.js';
 
 /**
@@ -106,6 +107,24 @@ async function ownScript(ctx) {
   return { summary: `Guion propio: ${scenes.length} escenas · ${own.words} palabras · «${ctx.data.script.title}»` };
 }
 
+/** Videos destacados de los canales de referencia de la campaña (si hay y el canal está conectado). */
+async function provenTopics(ctx) {
+  const refs = parseRefs(ctx.campaign?.references);
+  if (!refs.length) return null;
+  try {
+    const { tokens, client, save } = await ctx.youtube();
+    const { tokens: t, rotated } = await yt.ensureAccess(ctx.f, client, tokens);
+    if (rotated) await save(t);
+    const short = /9:16|short/i.test(ctx.campaign?.format || '');
+    const r = await findOutliers(ctx.f, t.accessToken, refs, { short });
+    ctx.data.references = { channels: r.channels, outliers: r.outliers, at: new Date().toISOString() };
+    await ctx.save();
+    return r;
+  } catch (err) {
+    return { outliers: [], errors: [err.message] };
+  }
+}
+
 const manualSkip = (what) => ({ skipped: true, summary: `${what}: paso manual, se omite en la producción automática.` });
 
 function normalizeScript(s, minScenes) {
@@ -122,14 +141,25 @@ export const EXECUTORS = {
     if (ctx.node.tool === 'Manual') return manualSkip('Investigación');
     if (ctx.production.settings?.ownScript) return { skipped: true, summary: 'Guion propio: no hace falta investigar el tema.' };
     const prev = ctx.data.previousTitles?.length ? `\nNo repitas estos temas ya producidos: ${ctx.data.previousTitles.join(' · ')}` : '';
+    // Estrategia de referencias: temas que ya demostraron funcionar en canales del nicho (sin copiar guiones ni títulos).
+    const proven = ctx.production.topic ? null : await provenTopics(ctx);
+    const inspo = proven?.outliers?.length
+      ? '\n\nVideos que destacan en canales de referencia del nicho (vistas frente a lo normal de su canal). Úsalos para elegir un tema con demanda comprobada; ' +
+        'NO copies su título, guion ni estructura exacta: propone un ángulo propio, datos nuevos y un título distinto. Si eliges uno, indica su número en "inspiredBy".\n' +
+        proven.outliers.map((o, i) => `${i + 1}. «${o.title}» · ${o.views.toLocaleString('es-MX')} vistas · ${o.score}× lo normal · ${o.channel}`).join('\n')
+      : '';
     const r = await llm(ctx, {
       system: 'Eres investigador editorial de un canal de YouTube en español. Propones temas con potencial de audiencia y datos verificables.',
-      prompt: `${brief(ctx)}${prev}\n\nDevuelve: {"topic": "tema concreto del video", "angle": "enfoque original en una frase", "keyFacts": ["dato verificable", "..."], "sources": ["fuente sugerida para verificar"], "warnings": ["datos inciertos o que requieren verificación"]}`
+      prompt: `${brief(ctx)}${prev}${inspo}\n\nDevuelve: {"topic": "tema concreto del video", "angle": "enfoque original en una frase", "keyFacts": ["dato verificable", "..."], "sources": ["fuente sugerida para verificar"], "warnings": ["datos inciertos o que requieren verificación"]${inspo ? ', "inspiredBy": 0' : ''}}`
     });
     if (!r.topic) throw new StepError('La investigación no propuso un tema.', { retryable: true });
+    const used = proven?.outliers?.[Number(r.inspiredBy) - 1];
+    if (used) r.inspiration = { title: used.title, views: used.views, score: used.score, channel: used.channel, url: used.url };
+    if (proven?.errors?.length) r.warnings = [...(Array.isArray(r.warnings) ? r.warnings : []), ...proven.errors.map((e) => `Referencias: ${e}`)];
+    delete r.inspiredBy;
     ctx.data.research = r;
     if (!ctx.production.topic) await ctx.setProduction({ topic: String(r.topic).slice(0, 200) });
-    return { summary: `Tema: ${r.topic}` };
+    return { summary: `Tema: ${r.topic}${used ? ` · inspirado en «${used.title}» (${used.score}× lo normal en ${used.channel})` : proven?.outliers ? ` · ${proven.outliers.length} referencias analizadas` : ''}` };
   },
 
   async 'Guion'(ctx) {

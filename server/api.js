@@ -5,6 +5,8 @@ import { defaultFlow, upgradeNodes } from './catalog.js';
 import { registerConnectionRoutes } from './connections.js';
 import { registerProductionRoutes } from './production-routes.js';
 import { registerVisualRoutes } from './visual-routes.js';
+import { registerAutopilotRoutes } from './autopilot-routes.js';
+import { productionStarter } from './production-routes.js';
 
 const MAX_BODY = 256 * 1024;
 
@@ -70,6 +72,8 @@ export function createApi({ store, secureCookies = false, limiter = new LoginLim
   const connections = store ? registerConnectionRoutes(route, { store, vault, fetchImpl, HttpError, readJson, publicUrl, currentSession }) : null;
 
   if (store && engine) registerProductionRoutes(route, { store, engine, HttpError, readJson });
+  const starter = store && engine ? productionStarter({ store, engine, HttpError }) : null;
+  if (starter) registerAutopilotRoutes(route, { store, vault, fetchImpl, starter, HttpError, readJson });
   if (store && dataDir) registerVisualRoutes(route, { store, dataDir, HttpError, readJson });
 
   // ── Autenticación ─────────────────────────────────────────────────────────
@@ -246,5 +250,6 @@ export function createApi({ store, secureCookies = false, limiter = new LoginLim
     }
   };
   handle.connections = connections;
+  handle.starter = starter;
   return handle;
 }

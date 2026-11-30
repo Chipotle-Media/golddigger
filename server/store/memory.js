@@ -33,7 +33,7 @@ export function createMemoryStore() {
       return row.id;
     });
     for (const { channel, ...c } of DEMO_CAMPAIGNS) {
-      db.campaigns.push({ id: id(), workspaceId, channelId: chIds[channel], isDemo: true, visual: {}, createdAt: now(), updatedAt: now(), ...clone(c) });
+      db.campaigns.push({ id: id(), workspaceId, channelId: chIds[channel], isDemo: true, visual: {}, autopilot: {}, createdAt: now(), updatedAt: now(), ...clone(c) });
     }
   }
 
@@ -235,7 +235,7 @@ export function createMemoryStore() {
     async listCampaigns(ws) { return db.campaigns.filter((c) => c.workspaceId === ws).map(campaignOut); },
     async getCampaign(ws, cId) { const c = db.campaigns.find((x) => x.workspaceId === ws && x.id === cId); return c ? campaignOut(c) : null; },
     async createCampaign(ws, data) {
-      const row = { id: id(), workspaceId: ws, metrics: {}, isDemo: false, visual: {}, createdAt: now(), updatedAt: now(), ...clone(data) };
+      const row = { id: id(), workspaceId: ws, metrics: {}, isDemo: false, visual: {}, autopilot: {}, createdAt: now(), updatedAt: now(), ...clone(data) };
       db.campaigns.push(row);
       return campaignOut(row);
     },

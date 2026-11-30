@@ -86,7 +86,7 @@ for (const [label, makeStore] of stores) test(`producción de punta a punta (${l
       const userMsg = isOpenAI ? body.messages[1].content : body.messages[0].content;
       const n = Number(/exactamente (\d+) escenas/.exec(userMsg)?.[1] || 4);
       let out;
-      if (/investigador/.test(sys)) out = { topic: 'La ciudad perdida de prueba', angle: 'Un enfoque nuevo', keyFacts: ['Dato 1'], sources: ['Fuente'], warnings: [] };
+      if (/investigador/.test(sys)) { if (!/Tema pedido/.test(userMsg)) assert.match(userMsg, /Los 4 animales que cazan humanos/); out = { topic: 'La ciudad perdida de prueba', angle: 'Un enfoque nuevo', keyFacts: ['Dato 1'], sources: ['Fuente'], warnings: [], inspiredBy: 1 }; }
       else if (/guionista/.test(sys)) out = { title: 'La ciudad perdida', style: 'warm documentary', scenes: scenesOf(n) };
       else if (/verificador/.test(sys)) out = { approved: true, issues: ['Ajuste menor'], script: { title: 'La ciudad perdida (revisado)', style: 'warm documentary', scenes: scenesOf(4) } };
       else if (/director de fotografía/.test(sys)) {
@@ -130,6 +130,9 @@ for (const [label, makeStore] of stores) test(`producción de punta a punta (${l
       }
       if (u.pathname.includes(':download')) { assert.ok(h['x-goog-api-key']); return new Response(media.clip, { status: 200 }); }
     }
+    if (u.host === 'www.googleapis.com' && u.pathname === '/youtube/v3/channels') return json(200, { items: [{ id: 'UCref', snippet: { title: 'Animales Animados' }, contentDetails: { relatedPlaylists: { uploads: 'UUref' } }, statistics: { subscriberCount: '1000' } }] });
+    if (u.host === 'www.googleapis.com' && u.pathname === '/youtube/v3/playlistItems') return json(200, { items: ['a', 'b', 'c', 'd'].map((x) => ({ contentDetails: { videoId: `video0000${x}x` } })) });
+    if (u.host === 'www.googleapis.com' && u.pathname === '/youtube/v3/videos') return json(200, { items: ['a', 'b', 'c', 'd'].map((x, i) => ({ id: `video0000${x}x`, snippet: { title: i === 2 ? 'Los 4 animales que cazan humanos' : `Normal ${x}`, publishedAt: '2026-01-01T00:00:00Z' }, statistics: { viewCount: String(i === 2 ? 500000 : 10000) }, contentDetails: { duration: 'PT10M' } })) });
     if (u.host === 'oauth2.googleapis.com' && u.pathname === '/token') return json(200, { access_token: 'at-nuevo', expires_in: 3600 });
     if (u.host === 'www.googleapis.com' && u.pathname === '/upload/youtube/v3/videos') {
       const meta = JSON.parse(opts.body);
@@ -157,7 +160,7 @@ for (const [label, makeStore] of stores) test(`producción de punta a punta (${l
   await store.saveIntegration(ws, 'google_oauth', { config: { clientId: 'x.apps.googleusercontent.com' }, secretEnc: vault.encrypt('GOCSPX-x'), secretHint: '••••', userId: 1 });
   const channel = await store.connectChannel(ws, { externalId: 'UC-arch', name: 'Archivo Innombrable', handle: '@archivo', thumbnailUrl: null, metrics: {}, userId: 1,
     oauthEnc: vault.encrypt(JSON.stringify({ refreshToken: 'rt', accessToken: 'viejo', expiresAt: Date.now() - 1000 })) });
-  const campaign = await store.createCampaign(ws, { name: 'Archivo · Misterios', channelId: channel.id, niche: 'Historia', references: '', format: 'Video largo · 16:9 · 6–8 min', days: 'Todos los días', time: '18:00', budgetMonthly: 100, maxPerPiece: 12, scriptTool: 'Claude', clipsTool: 'Google Veo', instructions: 'Tono misterioso', autoPublish: false, status: 'active' });
+  const campaign = await store.createCampaign(ws, { name: 'Archivo · Misterios', channelId: channel.id, niche: 'Historia', references: 'Canal de referencia: @animalesanimados', format: 'Video largo · 16:9 · 6–8 min', days: 'Todos los días', time: '18:00', budgetMonthly: 100, maxPerPiece: 12, scriptTool: 'Claude', clipsTool: 'Google Veo', instructions: 'Tono misterioso', autoPublish: false, status: 'active' });
   // Flujo guardado antes con herramientas de OpenAI: deben cambiarse solas por Claude, ElevenLabs y Gemini.
   const legacy = { 'Investigación': 'OpenAI', 'Revisión': 'OpenAI', 'Narración': 'OpenAI Audio', 'Miniatura': 'OpenAI Imágenes', 'Metadatos': 'OpenAI' };
   const nodes = defaultFlow().map((n) => ({ ...n, retries: 0, ...(legacy[n.type] ? { tool: legacy[n.type] } : {}) }));
@@ -216,6 +219,8 @@ for (const [label, makeStore] of stores) test(`producción de punta a punta (${l
   assert.match(waiting.waitingReason, /Control de calidad/);
   assert.equal(waiting.title, 'La ciudad que desapareció del mapa');
   assert.equal(waiting.scenes.length, 4);
+  assert.match(waiting.steps.find((st) => st.type === 'Investigación').summary, /inspirado en «Los 4 animales que cazan humanos» \(50× lo normal en Animales Animados\)/);
+  assert.equal(waiting.research.inspiration.url, 'https://youtu.be/video0000cx');
   assert.ok(waiting.scenes.every((s) => s.hasClip));
   assert.ok(waiting.costTotal > 3.8 && waiting.costTotal <= 20, `costo ${waiting.costTotal}`);
   assert.equal(calls.filter((c) => c.includes(':predictLongRunning')).length, 4, 'una generación por escena');

@@ -147,6 +147,20 @@ export function validateChannel(body) {
 }
 
 /** Dirección visual de una campaña (sin las imágenes, que se suben aparte). */
+/** Piloto automático de una campaña. */
+export function validateAutopilot(body) {
+  if (!isObj(body)) fail('Datos inválidos.');
+  const sec = Math.round(Number(body.targetSeconds) || 180);
+  if (sec < 30 || sec > 900) fail('La duración debe estar entre 30 segundos y 15 minutos.', 'targetSeconds');
+  return {
+    enabled: body.enabled === true,
+    targetSeconds: sec,
+    sceneMode: ['mixto', 'veo', 'imagenes'].includes(body.sceneMode) ? body.sceneMode : 'imagenes',
+    resolution: body.resolution === '720p' ? '720p' : '1080p',
+    veoModel: ['lite', 'fast', 'standard'].includes(body.veoModel) ? body.veoModel : 'fast'
+  };
+}
+
 export function validateVisual(body) {
   if (!isObj(body)) fail('Datos inválidos.');
   const type = body.type ? oneOf(body.type, catalog.campaign.visualTypes, 'type', 'Tipo de visuales') : catalog.campaign.visualTypes[0];

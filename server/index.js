@@ -113,6 +113,7 @@ export function createServer(options = {}) {
     }
   });
   server.connections = api.connections;
+  server.starter = api.starter;
   return server;
 }
 
@@ -168,6 +169,13 @@ async function main() {
     };
     setTimeout(syncAll, 60 * 1000).unref();
     setInterval(syncAll, 6 * 3600 * 1000).unref();
+  }
+  // Piloto automático: revisa cada 5 minutos si a alguna campaña le toca producir.
+  if (store && server.starter) {
+    const { autopilotTick } = await import('./autopilot.js');
+    const tick = () => autopilotTick({ store, starter: server.starter }).catch((e) => console.error('Piloto automático:', e.message));
+    setTimeout(tick, 90 * 1000).unref();
+    setInterval(tick, 5 * 60 * 1000).unref();
   }
   server.listen(port, host, () => {
     console.log(`Golddigger ${version} en http://${host}:${port} · datos: ${store ? store.kind : 'sin configurar'}${auth?.user && auth?.pass ? ' · con contraseña HTTP' : ''}`);

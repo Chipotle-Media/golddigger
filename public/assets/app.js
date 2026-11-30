@@ -72,7 +72,7 @@
       (list.length ? `<div class="gd-grid">${list.map((c) => {
         const ch = channelOf(c);
         const pct = c.budgetMonthly > 0 ? Math.min(100, (metric(c, 'cost') / c.budgetMonthly) * 100) : 0;
-        return `<article class="gd-card" data-campaign="${c.id}"><div class="gd-cardtop"><div class="gd-mini">${esc(ch.mark)}</div>${statusBadge(c)}</div><h3>${esc(c.name)}</h3><p>${esc(ch.name)}</p><div class="gd-details"><div><span>Formato</span><b>${esc(c.format)}</b></div><div><span>Frecuencia</span><b>${esc(c.days)}, ${esc(c.time)}</b></div><div><span>Publicados</span><b>${metric(c, 'videos')} videos</b></div><div><span>Flujo</span><b>${c.workflowVersion ? 'Versión ' + c.workflowVersion : 'Predeterminado'}</b></div></div><small>Presupuesto consumido · ${money(metric(c, 'cost'))} / ${money(c.budgetMonthly)}</small><div class="gd-meter"><b style="width:${pct}%"></b></div><div class="gd-flex" style="margin-top:16px">${button('Configurar', 'edit:' + c.id)}${button('Dirección visual', 'visual:' + c.id)}${button(c.status === 'paused' ? 'Reanudar' : 'Pausar', 'toggle:' + c.id)}</div>${c.visual?.type ? `<small class="gd-visualtag">${esc(c.visual.type)}${c.visual.character?.name ? ' · ' + esc(c.visual.character.name) : ''}${c.visual.refs?.length ? ` · ${c.visual.refs.length} ref.` : ''}</small>` : ''}</article>`;
+        return `<article class="gd-card" data-campaign="${c.id}"><div class="gd-cardtop"><div class="gd-mini">${esc(ch.mark)}</div>${statusBadge(c)}</div><h3>${esc(c.name)}</h3><p>${esc(ch.name)}</p><div class="gd-details"><div><span>Formato</span><b>${esc(c.format)}</b></div><div><span>Frecuencia</span><b>${esc(c.days)}, ${esc(c.time)}</b></div><div><span>Publicados</span><b>${metric(c, 'videos')} videos</b></div><div><span>Flujo</span><b>${c.workflowVersion ? 'Versión ' + c.workflowVersion : 'Predeterminado'}</b></div></div><small>Presupuesto consumido · ${money(metric(c, 'cost'))} / ${money(c.budgetMonthly)}</small><div class="gd-meter"><b style="width:${pct}%"></b></div><div class="gd-flex" style="margin-top:16px">${button('Configurar', 'edit:' + c.id)}${button('Dirección visual', 'visual:' + c.id)}${button(c.autopilot?.enabled ? 'Piloto: encendido' : 'Piloto automático', 'autopilot:' + c.id)}${button(c.status === 'paused' ? 'Reanudar' : 'Pausar', 'toggle:' + c.id)}</div>${c.visual?.type ? `<small class="gd-visualtag">${esc(c.visual.type)}${c.visual.character?.name ? ' · ' + esc(c.visual.character.name) : ''}${c.visual.refs?.length ? ` · ${c.visual.refs.length} ref.` : ''}</small>` : ''}</article>`;
       }).join('')}</div>` : empty(channel === 'all' ? 'Todavía no tienes campañas.' : 'Este canal no tiene campañas.', action('+ Nueva campaña', 'new'))) +
       (gd.campaigns.length ? `<section class="gd-panel gd-section"><div class="gd-panelhead"><h2>Reglas de producción</h2>${badge('Piloto automático')}</div><p>Cargando editor de flujo…</p></section>` : '') + note;
   }
@@ -311,7 +311,7 @@
       <form id="gd-campaignform" class="gd-form" novalidate>
         <label>Nombre<input name="name" maxlength="80" value="${esc(preset.name)}" placeholder="Ej. Historias del mundo" required></label>
         <label>Canal<select name="channelId">${gd.channels.map((ch) => `<option value="${ch.id}" ${ch.id === preset.channelId ? 'selected' : ''}>${esc(ch.name)}</option>`).join('')}</select></label>
-        <label class="wide">Canales y videos de referencia<textarea name="references" rows="2" maxlength="2000" placeholder="Pega enlaces de referencia y describe qué te interesa de ellos">${esc(preset.references)}</textarea></label>
+        <label class="wide">Canales y videos de referencia<textarea name="references" rows="2" maxlength="2000" placeholder="Canales que ya funcionan en tu nicho: @canal, youtube.com/@canal o enlaces de videos. Puedes agregar notas.">${esc(preset.references)}</textarea></label>
         <label>Nicho<input name="niche" maxlength="120" value="${esc(preset.niche)}" placeholder="Ej. Historia · Español"></label>
         <label>Formato<select name="format">${options(cat.formats, preset.format)}</select></label>
         <label>Días<select name="days">${options(cat.days, preset.days)}</select></label>
@@ -405,6 +405,66 @@
       });
     };
   }
+  // ── Piloto automático ─────────────────────────────────────────────────────
+  const fmtDate = (iso) => new Date(iso).toLocaleString('es-MX', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const AP_STATUS = { started: 'Pieza creada', skipped: 'Omitida', error: 'Error', busy: 'En espera (cola llena)' };
+  async function editAutopilot(id) {
+    const c = gd.campaigns.find((x) => x.id === id);
+    if (!c) return;
+    let st;
+    try { st = await api.get(`/api/campaigns/${id}/autopilot`); } catch (err) { if (err.status !== 401) notify(err.message); return; }
+    const ap = st.autopilot;
+    const est = st.estimate;
+    const over = st.monthlyEstimate && st.monthlyEstimate > st.budgetMonthly;
+    modal(`<div class="gd-panelhead"><div><h2>Piloto automático · ${esc(c.name)}</h2><p>Golddigger produce solo cada pieza según el calendario de la campaña: elige un tema con demanda comprobada en tus canales de referencia, escribe el guion, genera imágenes con tu personaje, narra, monta y sube.</p></div>${button('Cerrar', 'close')}</div>
+      <form id="gd-apform" class="gd-form" novalidate>
+        <label class="gd-check wide"><input name="enabled" type="checkbox" ${ap.enabled ? 'checked' : ''}>Encender el piloto automático</label>
+        <label>Duración<select name="targetSeconds">${[[60, '1 min'], [120, '2 min'], [180, '3 min'], [240, '4 min'], [300, '5 min'], [360, '6 min'], [480, '8 min'], [600, '10 min']].map(([v, l]) => `<option value="${v}" ${v === ap.targetSeconds ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label>Escenas<select name="sceneMode">${[['imagenes', 'Imágenes en movimiento (lo más barato)'], ['mixto', 'Mixto: Veo en el gancho y con el personaje'], ['veo', 'Todo con Veo (más caro)']].map(([v, l]) => `<option value="${v}" ${v === ap.sceneMode ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label>Resolución<select name="resolution">${['1080p', '720p'].map((v) => `<option ${v === ap.resolution ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+        <label>Modelo de Veo<select name="veoModel">${[['fast', 'Veo Fast'], ['standard', 'Veo estándar'], ['lite', 'Veo Lite']].map(([v, l]) => `<option value="${v}" ${v === ap.veoModel ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        <div class="wide pd-estimate">
+          <p><b>Calendario:</b> ${esc(c.days)} a las ${esc(c.time)} (hora de la Ciudad de México). Cada pieza empieza a producirse ${Math.round(st.leadMinutes / 60)} h antes.${st.next.length ? ` Próximas: ${st.next.map((n) => esc(fmtDate(n.at))).join(' · ')}` : ''}</p>
+          <p><b>Costo:</b> ~${money(est?.total)} por pieza${est?.fromCredits ? ` (de eso ${money(est.fromCredits)} sale de tus créditos de ElevenLabs)` : ''} · ~${money(st.monthlyEstimate)} al mes (${st.perMonth} piezas) · presupuesto ${money(st.budgetMonthly)}, llevas ${money(st.spentThisMonth)} este mes.</p>
+          ${over ? `<p class="gd-error">Con este presupuesto mensual no alcanzan todas las piezas del mes: cuando se acabe, el piloto las omite. Sube el presupuesto en «Configurar» o elige escenas más baratas.</p>` : ''}
+          ${st.maxPerPiece && est && st.maxPerPiece < est.total ? `<p class="gd-error">El máximo por pieza (${money(st.maxPerPiece)}) es menor que el costo estimado: súbelo en «Configurar».</p>` : ''}
+          <p><b>Publicación:</b> ${st.autoPublish ? 'se sube sola a YouTube en privado, sin esperar aprobación (lo cambias en «Configurar»).' : 'cada pieza espera tu aprobación en Producción → Control de calidad antes de subirse (en «Configurar» puedes activar la publicación automática).'}</p>
+          ${st.channelConnected ? '' : '<p class="gd-error">El canal de esta campaña no está conectado con YouTube: conéctalo en Conexiones para encender el piloto.</p>'}
+          ${ap.last ? `<p><b>Último intento</b> (${esc(ap.last.slot)}): ${esc(AP_STATUS[ap.last.status] || ap.last.status)} · ${esc(ap.last.message || '')}</p>` : ''}
+        </div>
+        <p class="gd-error" role="alert"></p>
+        <div class="wide gd-flex"><button class="gd-action" type="submit">Guardar</button></div>
+      </form>
+      <div class="gd-section"><h3>Canales de referencia</h3>
+        <p class="gd-note">${st.refs.length ? `Se analizan: ${st.refs.map(esc).join(', ')}.` : 'Todavía no hay. Agrégalos en «Configurar → Canales y videos de referencia» (por ejemplo <b>@canal</b> o el enlace del canal).'} En cada pieza se buscan los videos que más destacan frente a lo normal de cada canal y se elige un tema con demanda comprobada. Nunca se copia el guion ni el título: se escribe uno propio con otro ángulo.</p>
+        ${st.refs.length ? `<div class="gd-flex">${button('Ver qué funciona ahora', 'inspo:' + c.id)}</div><div id="gd-inspo"></div>` : ''}
+      </div>
+      ${st.recent.length ? `<div class="gd-section"><h3>Piezas del piloto</h3><ul class="gd-list">${st.recent.map((p) => `<li>#${p.id} · ${esc(p.title || 'Sin título')} · ${esc(p.slot || '')} · ${esc(p.status)} · ${money(p.costTotal)}</li>`).join('')}</ul></div>` : ''}`);
+    const form = $('#gd-apform');
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const body = { enabled: form.enabled.checked, targetSeconds: Number(form.targetSeconds.value), sceneMode: form.sceneMode.value, resolution: form.resolution.value, veoModel: form.veoModel.value };
+      submitting(form, async () => {
+        const { campaign } = await api.put(`/api/campaigns/${c.id}/autopilot`, body);
+        upsertCampaign(campaign);
+        render();
+        notify(body.enabled ? `Piloto automático encendido para «${campaign.name}».` : `Piloto automático guardado (apagado) para «${campaign.name}».`);
+        editAutopilot(c.id);
+      });
+    };
+  }
+  async function loadInspiration(id, btn) {
+    const box = $('#gd-inspo');
+    btn.disabled = true;
+    box.innerHTML = '<p class="gd-note">Revisando los canales de referencia…</p>';
+    try {
+      const r = await api.get(`/api/campaigns/${id}/inspiration`);
+      box.innerHTML = `${r.channels.length ? `<p class="gd-note">${r.channels.map((ch) => `${esc(ch.name)}: ${Number(ch.medianViews || 0).toLocaleString('es-MX')} vistas normales por video`).join(' · ')}</p>` : ''}
+        ${r.outliers.length ? `<ul class="gd-list">${r.outliers.map((o) => `<li><b>${o.score}×</b> · ${esc(o.title)} · ${o.views.toLocaleString('es-MX')} vistas · ${esc(o.channel)} · <a href="${esc(o.url)}" target="_blank" rel="noopener noreferrer">ver</a></li>`).join('')}</ul>` : '<p class="gd-note">No se encontraron videos para comparar.</p>'}
+        ${r.errors.length ? `<p class="gd-error">${r.errors.map(esc).join(' ')}</p>` : ''}`;
+    } catch (err) { box.innerHTML = `<p class="gd-error">${esc(err.message)}</p>`; } finally { btn.disabled = false; }
+  }
+
   async function removeRef(campaignId, refId, btn) {
     if (!confirm('¿Quitar esta imagen de referencia?')) return;
     btn.disabled = true;
@@ -472,6 +532,8 @@
     else if (a.startsWith('edit:')) editCampaign(+a.split(':')[1]);
     else if (a.startsWith('toggle:')) toggleCampaign(+a.split(':')[1], b);
     else if (a.startsWith('visual:')) editVisual(+a.split(':')[1]);
+    else if (a.startsWith('autopilot:')) editAutopilot(+a.split(':')[1]);
+    else if (a.startsWith('inspo:')) loadInspiration(+a.split(':')[1], b);
     else if (a.startsWith('ref-remove:')) { const [, cid, rid] = a.split(':'); removeRef(+cid, rid, b); }
     else if (a === 'close') closeModal();
     else if (a === 'logout') logout();

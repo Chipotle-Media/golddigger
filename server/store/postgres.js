@@ -7,12 +7,12 @@ const MIGRATIONS_DIR = new URL('../migrations/', import.meta.url);
 const CAMPAIGN_COLUMNS = {
   channelId: 'channel_id', name: 'name', niche: 'niche', references: '"references"', format: 'format', days: 'days', time: 'time',
   budgetMonthly: 'budget_monthly', maxPerPiece: 'max_per_piece', scriptTool: 'script_tool', clipsTool: 'clips_tool',
-  instructions: 'instructions', autoPublish: 'auto_publish', status: 'status', metrics: 'metrics', visual: 'visual'
+  instructions: 'instructions', autoPublish: 'auto_publish', status: 'status', metrics: 'metrics', visual: 'visual', autopilot: 'autopilot'
 };
 
 const CAMPAIGN_SELECT = `
   SELECT c.id, c.channel_id, c.name, c.niche, c."references", c.format, c.days, c.time, c.budget_monthly, c.max_per_piece,
-         c.script_tool, c.clips_tool, c.instructions, c.auto_publish, c.status, c.metrics, c.is_demo, c.visual, c.created_at, c.updated_at,
+         c.script_tool, c.clips_tool, c.instructions, c.auto_publish, c.status, c.metrics, c.is_demo, c.visual, c.autopilot, c.created_at, c.updated_at,
          COALESCE((SELECT max(version) FROM workflow_versions w WHERE w.campaign_id = c.id), 0) AS workflow_version
   FROM campaigns c`;
 
@@ -20,7 +20,7 @@ const toCampaign = (r) => ({
   id: Number(r.id), channelId: Number(r.channel_id), name: r.name, niche: r.niche, references: r.references, format: r.format,
   days: r.days, time: r.time, budgetMonthly: Number(r.budget_monthly), maxPerPiece: Number(r.max_per_piece),
   scriptTool: r.script_tool, clipsTool: r.clips_tool, instructions: r.instructions, autoPublish: r.auto_publish,
-  status: r.status, metrics: r.metrics, isDemo: r.is_demo, visual: r.visual || {}, createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString(),
+  status: r.status, metrics: r.metrics, isDemo: r.is_demo, visual: r.visual || {}, autopilot: r.autopilot || {}, createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString(),
   workflowVersion: Number(r.workflow_version)
 });
 const iso = (d) => (d ? d.toISOString() : null);

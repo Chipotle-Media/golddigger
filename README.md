@@ -118,6 +118,19 @@ Google: publica la pantalla de consentimiento («En producción») para que los 
 - Los archivos se guardan en `/opt/golddigger/data/productions/<id>/`. El VPS necesita `ffmpeg` (`actualizar.sh` lo instala si falta).
 - Escenas, modo **mixto** (predeterminado): Veo en el gancho (2 primeras escenas) y en las escenas con personaje, hasta el 30 %. El resto son imágenes de Gemini con movimiento. Un video de 3 min cuesta unos $10, de los que ~$3 salen de los créditos de ElevenLabs. También hay «Todo con Veo» (~$25) y «Solo imágenes» (~$4).
 
+### Piloto automático y canales de referencia
+
+En **Campañas → Piloto automático**, cada campaña produce sola sus piezas según sus días y su hora (hora de la Ciudad de México, `GD_TZ`). La pieza empieza a producirse 2 h antes.
+
+En **Configurar → Canales y videos de referencia** pones los canales que ya funcionan en el nicho: `@canal`, enlaces de canal o enlaces de videos. La investigación lee con la YouTube Data API los últimos 50 videos de cada canal. Busca los que superan por mucho la mediana de vistas de su canal y elige un tema con demanda comprobada. Después escribe un guion y un título propios: no copia transcripciones.
+
+Reglas del piloto:
+- respeta el presupuesto mensual y el máximo por pieza;
+- máximo 3 piezas en cola;
+- con «Publicar automáticamente» no espera aprobación y sube como privado.
+
+Código en `server/autopilot.js` (revisa cada 5 min) y `server/engine/inspiration.js`.
+
 ### Guion propio
 
 En **Nueva pieza → Guion → Tengo mi guion** pegas o subes un .txt o .md. El texto se narra palabra por palabra y se divide en escenas de unas 18 palabras. Se aceptan estos elementos:
