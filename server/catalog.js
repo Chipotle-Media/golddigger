@@ -23,5 +23,10 @@ export function defaultFlow() {
 /** Cambia herramientas retiradas por su reemplazo (p. ej. Suno → ElevenLabs Music) en flujos guardados antes. */
 export function upgradeNodes(nodes) {
   const retired = catalog.retiredTools || {};
-  return Array.isArray(nodes) ? nodes.map((n) => (n && retired[n.tool] ? { ...n, tool: retired[n.tool] } : n)) : nodes;
+  return Array.isArray(nodes) ? nodes.map((n) => {
+    if (!n || !retired[n.tool]) return n;
+    const tools = catalog.processes[n.type]?.tools || [];
+    // Si el reemplazo no aplica a este tipo de paso, usa su herramienta predeterminada.
+    return { ...n, tool: tools.includes(retired[n.tool]) || !tools.length ? retired[n.tool] : tools[0] };
+  }) : nodes;
 }

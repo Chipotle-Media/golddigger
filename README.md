@@ -53,7 +53,7 @@ curl http://127.0.0.1:3010/api/health                # versión en línea (commi
 - Producción: piezas de ejemplo, filtros y ficha de metadatos.
 - Calendario: programación ilustrativa.
 - Resultados y costos: métricas y desglose de costos simulados.
-- Conexiones: llaves de Claude, OpenAI, Google AI (Veo), ElevenLabs y Pexels (se prueban y se guardan cifradas); cliente de Google Cloud y canales de YouTube por OAuth.
+- Conexiones: llaves de Claude, Google AI (Veo y Gemini Imágenes), ElevenLabs, Pixabay y Pexels (se prueban y se guardan cifradas); cliente de Google Cloud y canales de YouTube por OAuth.
 - Usuarios: equipo del panel, roles (propietario / editor), altas y bajas.
 
 ## Editor de flujo
@@ -110,7 +110,7 @@ Google: publica la pantalla de consentimiento («En producción») para que los 
 
 ## Producción de videos
 
-**Producción → Nueva pieza** ejecuta el flujo de la campaña con los proveedores conectados: investigación, guion (Claude u OpenAI), narración (ElevenLabs u OpenAI), escenas (Veo, Pixabay o imágenes), música (ElevenLabs Music), montaje con ffmpeg, miniatura, metadatos, control de calidad y publicación en YouTube como **privado**.
+**Producción → Nueva pieza** ejecuta el flujo de la campaña con los proveedores conectados: investigación, guion (Claude), narración (ElevenLabs), escenas (Veo, Pixabay o imágenes de Gemini), música (ElevenLabs Music), montaje con ffmpeg, miniatura (Gemini Imágenes con las referencias de la campaña), metadatos, control de calidad y publicación en YouTube como **privado**.
 
 - Antes de crear la pieza se muestra el costo estimado. El límite por pieza se respeta: si se alcanza, la pieza se detiene.
 - Un solo proceso de trabajo produce una pieza a la vez, como máximo 3 activas. Si el servicio se reinicia, retoma lo pendiente sin volver a pagar las escenas de Veo ya pedidas.

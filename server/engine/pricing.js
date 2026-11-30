@@ -9,6 +9,7 @@ export const PRICES = {
   openaiSpeechPerChar: 0.000015,
   elevenMusicPerMinute: 0.8,
   openaiImage: 0.07,
+  geminiImage: 0.07,
   // Veo (Gemini API), por segundo generado.
   veo: { lite: { '720p': 0.05, '1080p': 0.08 }, fast: { '720p': 0.10, '1080p': 0.12 }, standard: { '720p': 0.40, '1080p': 0.40 } }
 };
@@ -41,13 +42,13 @@ export function estimate({ nodes, targetSeconds, settings }) {
   const sc = has('Escenas');
   if (sc?.tool === 'Google Veo (API)') {
     items.push({ label: `Escenas con Veo · ${scenes} × ${SCENE_SECONDS} s (${settings.veoModel || 'fast'}, ${settings.resolution || '1080p'})`, usd: scenes * SCENE_SECONDS * veoRate(settings) });
-  } else if (sc?.tool === 'OpenAI Imágenes') {
-    items.push({ label: `Escenas con imágenes · ${scenes}`, usd: scenes * PRICES.openaiImage });
+  } else if (sc?.tool === 'Gemini Imágenes' || sc?.tool === 'OpenAI Imágenes') {
+    items.push({ label: `Escenas con imágenes · ${scenes}`, usd: scenes * PRICES.geminiImage });
   }
   const music = has('Música');
   if (music?.tool === 'ElevenLabs Music') items.push({ label: 'Música · ElevenLabs', usd: (targetSeconds / 60) * PRICES.elevenMusicPerMinute });
   const thumb = has('Miniatura');
-  if (thumb?.tool === 'OpenAI Imágenes') items.push({ label: 'Miniatura · OpenAI', usd: PRICES.openaiImage });
+  if (thumb?.tool === 'Gemini Imágenes') items.push({ label: 'Miniatura · Gemini', usd: PRICES.geminiImage });
   const total = items.reduce((a, b) => a + b.usd, 0);
   return { scenes, items: items.map((i) => ({ ...i, usd: Math.round(i.usd * 100) / 100 })), total: Math.round(total * 100) / 100 };
 }

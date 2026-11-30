@@ -140,11 +140,13 @@ export async function elevenMusic(f, key, { prompt, seconds, out }) {
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta';
 
 /** Busca en la cuenta los modelos Veo disponibles y elige la variante pedida (lite, fast o estándar). */
+const geminiModels = (f, key) => cached(`gm:${keyId(key)}`, 3600e3, async () => {
+  const body = await json(await f(`${GEMINI}/models?pageSize=1000`, { headers: { 'x-goog-api-key': key }, signal: T(20000) }), 'Google AI');
+  return (body.models || []).map((m) => m.name).filter(Boolean);
+});
+
 export async function veoModel(f, key, variant = 'fast') {
-  const all = await cached(`veo:${keyId(key)}`, 3600e3, async () => {
-    const body = await json(await f(`${GEMINI}/models?pageSize=1000`, { headers: { 'x-goog-api-key': key }, signal: T(20000) }), 'Google AI');
-    return (body.models || []).map((m) => m.name).filter((n) => /veo/i.test(n));
-  });
+  const all = (await geminiModels(f, key)).filter((n) => /veo/i.test(n));
   if (!all.length) throw new ProviderError('Tu llave de Google AI no tiene acceso a Veo. Revisa que el proyecto tenga facturación activa.');
   const score = (n) => (/3\.1/.test(n) ? 30 : /-3/.test(n) ? 20 : 10) + (/preview/.test(n) ? 0 : 1);
   const kindOf = (n) => (/lite/.test(n) ? 'lite' : /fast/.test(n) ? 'fast' : 'standard');
@@ -200,4 +202,58 @@ export async function stockClip(f, { provider, key, query, out, minSeconds = 5 }
   if (!url) return false;
   await writeFile(out, await binary(await f(url, { signal: T(300000) }), provider));
   return true;
+}
+
+// ── Gemini Imágenes ────────────────────────────────────────────────────────────
+/** Modelo de imágenes de Gemini disponible para la llave; prefiere los que aceptan varias referencias. */
+export async function geminiImageModel(f, key) {
+  const all = (await geminiModels(f, key).catch(() => [])).map((n) => n.replace(/^models\//, ''))
+    .filter((n) => (/banana/i.test(n) || (/image/i.test(n) && /gemini/i.test(n))) && !/imagen|edit|tts|embed/i.test(n));
+  const score = (n) => (/banana/.test(n) ? 40 : /pro-image/.test(n) ? 25 : /flash-image/.test(n) && !/lite/.test(n) ? 30 : 10)
+    + (Number(/(\d+(?:\.\d+)?)/.exec(n)?.[1]) || 0) - (/preview|exp/.test(n) ? 0.5 : 0);
+  return all.sort((a, b) => score(b) - score(a))[0] || 'gemini-nano-banana-2.1';
+}
+
+/** Busca la primera imagen en base64 en la respuesta, venga de la Interactions API o de generateContent. */
+function findImage(node, depth = 0) {
+  if (!node || typeof node !== 'object' || depth > 8) return null;
+  if (node.inlineData?.data && /^image\//.test(node.inlineData.mimeType || 'image/')) return node.inlineData.data;
+  if (node.inline_data?.data) return node.inline_data.data;
+  if ((node.type === 'image' || /^image\//.test(node.mime_type || '')) && typeof node.data === 'string' && node.data.length > 100) return node.data;
+  for (const v of Array.isArray(node) ? node : Object.values(node)) {
+    const hit = findImage(v, depth + 1);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+export async function geminiImage(f, key, { prompt, out, references = [], aspectRatio = '16:9' }) {
+  const model = await geminiImageModel(f, key);
+  const headers = { 'x-goog-api-key': key, 'Content-Type': 'application/json' };
+  const refs = references.slice(0, 3);
+  // Interactions API (actual); si la llave o el modelo no la admiten, generateContent.
+  let res = await f(`${GEMINI}/interactions`, {
+    method: 'POST', headers, signal: T(240000),
+    body: JSON.stringify({
+      model,
+      input: refs.length ? [{ type: 'text', text: prompt }, ...refs.map((r) => ({ type: 'image', mime_type: r.mime, data: r.data }))] : prompt,
+      response_format: { type: 'image', mime_type: 'image/png', aspect_ratio: aspectRatio }
+    })
+  });
+  if ([400, 404, 405].includes(res.status)) {
+    res = await f(`${GEMINI}/models/${model}:generateContent`, {
+      method: 'POST', headers, signal: T(240000),
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }, ...refs.map((r) => ({ inlineData: { mimeType: r.mime, data: r.data } }))] }],
+        generationConfig: { responseModalities: ['IMAGE'], imageConfig: { aspectRatio } }
+      })
+    });
+  }
+  const body = await json(res, 'Gemini Imágenes');
+  const data = findImage(body);
+  if (!data) {
+    const why = body.promptFeedback?.blockReason || body.candidates?.[0]?.finishReason || '';
+    throw new ProviderError(`Gemini no devolvió una imagen${why ? ' (' + why + ')' : ''}. Ajusta la descripción o la dirección visual.`, { status: 'filtered' });
+  }
+  await writeFile(out, Buffer.from(data, 'base64'));
 }

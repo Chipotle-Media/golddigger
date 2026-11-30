@@ -55,6 +55,7 @@ for (const [label, makeStore] of stores) test(`producción de punta a punta (${l
   const json = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });
   const scenesOf = (n) => Array.from({ length: n }, (_, i) => ({ narration: `Escena número ${i + 1} con una narración de prueba lo bastante larga para sonar natural.`, visual: `Wide cinematic shot ${i + 1}`, keywords: 'ancient ruins', character: i % 2 === 0 }));
   const veoBodies = [];
+  const imageBodies = [];
   async function f(url, opts = {}) {
     const u = new URL(url);
     const h = Object.fromEntries(Object.entries(opts.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
@@ -82,7 +83,14 @@ for (const [label, makeStore] of stores) test(`producción de punta a punta (${l
       return new Response(media.musica, { status: 200 });
     }
     if (u.host === 'generativelanguage.googleapis.com') {
-      if (u.pathname === '/v1beta/models') return json(200, { models: [{ name: 'models/veo-3.1-generate-preview' }, { name: 'models/veo-3.1-fast-generate-preview' }] });
+      if (u.pathname === '/v1beta/models') return json(200, { models: [{ name: 'models/veo-3.1-generate-preview' }, { name: 'models/veo-3.1-fast-generate-preview' }, { name: 'models/gemini-3.1-flash-lite-image' }, { name: 'models/gemini-nano-banana-2.1' }] });
+      if (u.pathname === '/v1beta/interactions') {
+        const body = JSON.parse(opts.body);
+        imageBodies.push(body);
+        assert.equal(body.model, 'gemini-nano-banana-2.1');
+        assert.equal(body.response_format.aspect_ratio, '16:9');
+        return json(200, { steps: [{ type: 'model_output', content: [{ type: 'image', mime_type: 'image/png', data: media.img }] }] });
+      }
       if (u.pathname.endsWith(':predictLongRunning')) {
         const body = JSON.parse(opts.body);
         veoBodies.push(body);
@@ -101,8 +109,6 @@ for (const [label, makeStore] of stores) test(`producción de punta a punta (${l
       }
       if (u.pathname.includes(':download')) { assert.ok(h['x-goog-api-key']); return new Response(media.clip, { status: 200 }); }
     }
-    if (u.host === 'api.openai.com' && u.pathname === '/v1/models') return json(200, { data: [{ id: 'gpt-image-1', created: 2 }, { id: 'gpt-4.1', created: 1 }] });
-    if (u.host === 'api.openai.com' && u.pathname === '/v1/images/generations') return json(200, { data: [{ b64_json: media.img }] });
     if (u.host === 'oauth2.googleapis.com' && u.pathname === '/token') return json(200, { access_token: 'at-nuevo', expires_in: 3600 });
     if (u.host === 'www.googleapis.com' && u.pathname === '/upload/youtube/v3/videos') {
       const meta = JSON.parse(opts.body);
@@ -124,14 +130,16 @@ for (const [label, makeStore] of stores) test(`producción de punta a punta (${l
   const vault = createVault({ key: randomBytes(32) });
   await store.createUser({ email: 'ana@example.com', name: 'Ana', passwordHash: await hashPassword('contrasena-segura'), workspaceName: 'Panel' });
   const ws = (await store.listWorkspaces())[0].id;
-  for (const [prov, key] of [['anthropic', 'sk-ant'], ['elevenlabs', 'sk-el'], ['google_ai', 'AIza'], ['openai', 'sk-oa']]) {
+  for (const [prov, key] of [['anthropic', 'sk-ant'], ['elevenlabs', 'sk-el'], ['google_ai', 'AIza']]) {
     await store.saveIntegration(ws, prov, { secretEnc: vault.encrypt(key), secretHint: '••••', userId: 1 });
   }
   await store.saveIntegration(ws, 'google_oauth', { config: { clientId: 'x.apps.googleusercontent.com' }, secretEnc: vault.encrypt('GOCSPX-x'), secretHint: '••••', userId: 1 });
   const channel = await store.connectChannel(ws, { externalId: 'UC-arch', name: 'Archivo Innombrable', handle: '@archivo', thumbnailUrl: null, metrics: {}, userId: 1,
     oauthEnc: vault.encrypt(JSON.stringify({ refreshToken: 'rt', accessToken: 'viejo', expiresAt: Date.now() - 1000 })) });
   const campaign = await store.createCampaign(ws, { name: 'Archivo · Misterios', channelId: channel.id, niche: 'Historia', references: '', format: 'Video largo · 16:9 · 6–8 min', days: 'Todos los días', time: '18:00', budgetMonthly: 100, maxPerPiece: 12, scriptTool: 'Claude', clipsTool: 'Google Veo', instructions: 'Tono misterioso', autoPublish: false, status: 'active' });
-  const nodes = defaultFlow().map((n) => ({ ...n, retries: 0, ...(n.type === 'Escenas' ? { tool: 'Google Veo (API)' } : {}), ...(n.type === 'Miniatura' ? { tool: 'OpenAI Imágenes' } : {}), ...(n.type === 'Música' ? { tool: 'ElevenLabs Music' } : {}), ...(n.type === 'Narración' ? { tool: 'ElevenLabs' } : {}) }));
+  // Flujo guardado antes con herramientas de OpenAI: deben cambiarse solas por Claude, ElevenLabs y Gemini.
+  const legacy = { 'Investigación': 'OpenAI', 'Revisión': 'OpenAI', 'Narración': 'OpenAI Audio', 'Miniatura': 'OpenAI Imágenes', 'Metadatos': 'OpenAI' };
+  const nodes = defaultFlow().map((n) => ({ ...n, retries: 0, ...(legacy[n.type] ? { tool: legacy[n.type] } : {}) }));
   await store.saveWorkflow(ws, campaign.id, { nodes, userId: 1 });
 
   const engine = createEngine({ store, vault, fetchImpl: f, dataDir: tmp, pollMs: 5, retryDelayMs: 5, log: { error() {} } });
@@ -206,6 +214,11 @@ for (const [label, makeStore] of stores) test(`producción de punta a punta (${l
   assert.ok(withChar.every((b) => b.instances[0].referenceImages.length === 2));
   assert.ok(veoBodies.slice(0, 4).filter((b) => !withChar.includes(b)).every((b) => b.instances[0].referenceImages.length === 1));
   assert.equal(calls.filter((c) => c.includes('/upload/youtube')).length, 0, 'no sube antes de aprobar');
+  // Sin OpenAI: miniatura con Gemini y las referencias de la campaña.
+  assert.equal(calls.filter((c) => c.includes('api.openai.com')).length, 0, 'no llama a OpenAI');
+  assert.equal(imageBodies.length, 1);
+  assert.match(imageBodies[0].input[0].text, /YouTube thumbnail/);
+  assert.equal(imageBodies[0].input.filter((x) => x.type === 'image').length, 2);
 
   const final = path.join(tmp, 'productions', String(id), 'final.mp4');
   const d = await duration(final);

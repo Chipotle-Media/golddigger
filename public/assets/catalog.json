@@ -2,7 +2,6 @@
   "processes": {
     "Investigación": {
       "tools": [
-        "OpenAI",
         "Claude",
         "Manual"
       ],
@@ -12,7 +11,6 @@
     "Guion": {
       "tools": [
         "Claude",
-        "OpenAI",
         "Manual"
       ],
       "output": "Guion y lista de escenas",
@@ -20,7 +18,6 @@
     },
     "Revisión": {
       "tools": [
-        "OpenAI",
         "Claude",
         "Manual"
       ],
@@ -29,7 +26,6 @@
     },
     "Narración": {
       "tools": [
-        "OpenAI Audio",
         "ElevenLabs",
         "Proveedor de voz",
         "Manual"
@@ -40,7 +36,7 @@
     "Escenas": {
       "tools": [
         "Google Veo (API)",
-        "OpenAI Imágenes",
+        "Gemini Imágenes",
         "Biblioteca de clips",
         "Manual"
       ],
@@ -66,7 +62,8 @@
     },
     "Miniatura": {
       "tools": [
-        "OpenAI Imágenes",
+        "Gemini Imágenes",
+        "Fotograma del video",
         "Manual"
       ],
       "output": "Imagen de miniatura",
@@ -74,7 +71,6 @@
     },
     "Metadatos": {
       "tools": [
-        "OpenAI",
         "Claude",
         "Manual"
       ],
@@ -84,7 +80,7 @@
     "Control de calidad": {
       "tools": [
         "Reglas de Golddigger",
-        "OpenAI",
+        "Claude",
         "Manual"
       ],
       "output": "Paquete de publicación revisado",
@@ -108,7 +104,6 @@
     },
     "Personalizado": {
       "tools": [
-        "OpenAI",
         "Claude",
         "Manual",
         "Conector propio (por configurar)"
@@ -227,8 +222,7 @@
       "Una vez por semana"
     ],
     "scriptTools": [
-      "Claude",
-      "OpenAI"
+      "Claude"
     ],
     "clipsTools": [
       "Google Veo",
@@ -258,7 +252,7 @@
     {
       "id": "anthropic",
       "name": "Claude (Anthropic)",
-      "purpose": "Investigación, guion, revisión y metadatos",
+      "purpose": "Investigación, guion, revisión, metadatos y control de calidad",
       "kind": "apikey",
       "keyUrl": "https://console.anthropic.com/settings/keys",
       "placeholder": "sk-ant-…",
@@ -269,25 +263,23 @@
     {
       "id": "openai",
       "name": "OpenAI",
-      "purpose": "Texto, revisión, imágenes, voz y miniaturas",
+      "purpose": "Ya no se usa en los flujos de Golddigger",
       "kind": "apikey",
       "keyUrl": "https://platform.openai.com/api-keys",
       "placeholder": "sk-…",
-      "tools": [
-        "OpenAI",
-        "OpenAI Audio",
-        "OpenAI Imágenes"
-      ]
+      "tools": [],
+      "note": "Golddigger ya no usa OpenAI. Puedes quitar la llave."
     },
     {
       "id": "google_ai",
       "name": "Google AI · Gemini y Veo",
-      "purpose": "Clips de video con Veo",
+      "purpose": "Clips de video con Veo e imágenes con Gemini (escenas y miniaturas)",
       "kind": "apikey",
       "keyUrl": "https://aistudio.google.com/apikey",
       "placeholder": "AIza…",
       "tools": [
-        "Google Veo (API)"
+        "Google Veo (API)",
+        "Gemini Imágenes"
       ]
     },
     {
@@ -342,9 +334,13 @@
     "Manual",
     "Motor de montaje",
     "Reglas de Golddigger",
-    "Biblioteca musical"
+    "Biblioteca musical",
+    "Fotograma del video"
   ],
   "retiredTools": {
-    "Suno (acceso por validar)": "ElevenLabs Music"
+    "Suno (acceso por validar)": "ElevenLabs Music",
+    "OpenAI": "Claude",
+    "OpenAI Audio": "ElevenLabs",
+    "OpenAI Imágenes": "Gemini Imágenes"
   }
 }

@@ -1,3 +1,4 @@
+import { upgradeNodes } from '../catalog.js';
 import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { EXECUTORS, StepError } from './steps.js';
@@ -48,7 +49,7 @@ export function createEngine({ store, vault, fetchImpl = fetch, dataDir, pollMs,
     let costTotal = p.costTotal;
     const stepsById = new Map(p.steps.map((s) => [s.nodeId, s]));
 
-    for (const node of order(p.nodes)) {
+    for (const node of order(upgradeNodes(p.nodes))) {
       const step = stepsById.get(node.id);
       if (!step || step.status === 'done' || step.status === 'skipped') continue;
       const fresh = await store.getProductionById(id);

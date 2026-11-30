@@ -13,4 +13,5 @@
 - `/api/health` devuelve el commit en línea (`version`): úsalo para confirmar que un despliegue entró.
 - Credenciales: siempre cifradas con `server/vault.js` (llave en `/opt/golddigger/data/secret.key`); nunca devolver llaves ni tokens al navegador (solo `secretHint`). Llamadas externas reciben `fetchImpl` para poder simularlas en pruebas.
 - Motor de producción en `server/engine/` (un proceso de trabajo dentro del servidor, `runner.js`). Los pasos están en `steps.js` y los proveedores en `clients.js`. Las llamadas externas reciben `fetchImpl`. El montaje usa ffmpeg (`media.js`) y las pruebas e2e se saltan si no hay ffmpeg. Archivos en `/opt/golddigger/data/productions/<id>/`; referencias de campaña en `data/campaigns/<id>/refs/`.
+- Sin OpenAI: texto con Claude, voz y música con ElevenLabs, imágenes con Gemini (`geminiImage`, Interactions API con respaldo a generateContent). Las herramientas retiradas se cambian solas con `upgradeNodes` (catalog `retiredTools`).
 - Dirección visual por campaña (`campaigns.visual`). Se copia en `settings.visual` al crear la pieza.

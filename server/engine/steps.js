@@ -91,7 +91,7 @@ export const EXECUTORS = {
   },
 
   async 'Guion'(ctx) {
-    if (ctx.node.tool === 'Manual') throw new StepError('El guion es necesario para producir el video; elige Claude u OpenAI en este paso.');
+    if (ctx.node.tool === 'Manual') throw new StepError('El guion es necesario para producir el video; elige Claude en este paso.');
     const n = sceneCount(ctx.production.targetSeconds);
     const research = ctx.data.research ? `\nInvestigación previa: ${JSON.stringify(ctx.data.research)}` : '';
     const r = await llm(ctx, {
@@ -135,7 +135,7 @@ export const EXECUTORS = {
   async 'Narración'(ctx) {
     const scenes = ctx.data.scenes;
     if (!scenes?.length) throw new StepError('No hay guion para narrar.');
-    if (ctx.node.tool === 'Manual') throw new StepError('La narración automática necesita ElevenLabs u OpenAI Audio.');
+    if (ctx.node.tool === 'Manual') throw new StepError('La narración automática necesita ElevenLabs.');
     const openai = ctx.node.tool.startsWith('OpenAI');
     const key = await ctx.key(openai ? 'openai' : 'elevenlabs');
     await mkdir(ctx.file('voice'), { recursive: true });
@@ -166,7 +166,7 @@ export const EXECUTORS = {
     const tool = ctx.node.tool;
     if (tool === 'Google Veo (API)') return veoScenes(ctx, scenes);
     if (tool === 'Biblioteca de clips') return stockScenes(ctx, scenes);
-    if (tool === 'OpenAI Imágenes') return imageScenes(ctx, scenes);
+    if (tool === 'Gemini Imágenes' || tool === 'OpenAI Imágenes') return imageScenes(ctx, scenes);
     return { skipped: true, summary: 'Sin generador de escenas: se usará fondo liso.' };
   },
 
@@ -212,16 +212,18 @@ export const EXECUTORS = {
 
   async 'Miniatura'(ctx) {
     const out = ctx.file('thumb.jpg');
-    if (ctx.node.tool === 'OpenAI Imágenes') {
-      const key = await ctx.key('openai');
+    if (ctx.node.tool === 'Gemini Imágenes' || ctx.node.tool === 'OpenAI Imágenes') {
+      const key = await ctx.key('google_ai');
       const raw = ctx.file('thumb_raw.png');
       const words = extra(ctx.node, /texto|text/i);
       const v = visualOf(ctx);
       const prompt = `YouTube thumbnail, 16:9, high contrast, one clear focal subject, cinematic lighting. ${TYPE_EN[v.type] || ''} Topic: ${ctx.data.script?.title || ctx.production.topic}. ` +
         `${v.character?.description ? `Featuring the recurring character${v.character.name ? ' ' + v.character.name : ''}: ${v.character.description}. ` : ''}` +
         `${v.style || ctx.data.script?.style || ''} ${words ? `Include the large bold text "${words}".` : 'No text, no letters, no logos.'} ${v.avoid ? 'Avoid: ' + v.avoid + '.' : ''} ${ctx.node.prompt || ''}`.slice(0, 3000);
-      await C.openaiImage(ctx.f, key, { prompt, out: raw });
-      await ctx.charge(PRICES.openaiImage);
+      await ctx.checkBudget(PRICES.geminiImage);
+      const refs = (await ctx.references()).filter((r) => r.kind !== 'Personaje' || v.character?.description || v.character?.name);
+      await C.geminiImage(ctx.f, key, { prompt, out: raw, references: refs });
+      await ctx.charge(PRICES.geminiImage);
       await M.thumbnail({ input: raw, out });
     } else {
       const src = (await exists(ctx.file('final.mp4'))) ? ctx.file('final.mp4') : ctx.data.scenes?.find((s) => s.clip) && ctx.file(ctx.data.scenes.find((s) => s.clip).clip);
@@ -430,19 +432,20 @@ async function stockScenes(ctx, scenes) {
 }
 
 async function imageScenes(ctx, scenes) {
-  const key = await ctx.key('openai');
+  const key = await ctx.key('google_ai');
+  const refs = await ctx.references();
   for (let i = 0; i < scenes.length; i++) {
     const sc = scenes[i];
     const rel = `scenes/scene_${pad(i)}.mp4`;
     if (sc.clip === rel && await exists(ctx.file(rel))) continue;
-    await ctx.checkBudget(PRICES.openaiImage);
+    await ctx.checkBudget(PRICES.geminiImage);
     const img = ctx.file(`scenes/scene_${pad(i)}.png`);
-    await C.openaiImage(ctx.f, key, { prompt: `${scenePrompt(ctx, sc)} 16:9 frame.`, out: img });
-    await ctx.charge(PRICES.openaiImage);
+    await C.geminiImage(ctx.f, key, { prompt: `${scenePrompt(ctx, sc)} 16:9 frame.`, out: img, references: refs.filter((r) => r.kind !== 'Personaje' || sc.character) });
+    await ctx.charge(PRICES.geminiImage);
     await M.imageToClip({ image: img, seconds: sc.seconds || SCENE_SECONDS, out: ctx.file(rel), resolution: ctx.production.settings?.resolution });
     sc.clip = rel;
     sc.clipSeconds = sc.seconds || SCENE_SECONDS;
     await ctx.save();
   }
-  return { summary: `${scenes.length} escenas con imágenes animadas` };
+  return { summary: `${scenes.length} escenas con imágenes de Gemini animadas${refs.length ? ` · ${refs.length} referencia(s)` : ''}` };
 }
