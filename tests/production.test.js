@@ -11,6 +11,7 @@ import { hashPassword } from '../server/auth.js';
 import { createEngine } from '../server/engine/runner.js';
 import { ffmpeg, hasFfmpeg, duration, hasAudio } from '../server/engine/media.js';
 import { estimate } from '../server/engine/pricing.js';
+import { pickVeoScenes } from '../server/engine/steps.js';
 import { defaultFlow } from '../server/catalog.js';
 
 const FF = await hasFfmpeg();
@@ -21,6 +22,22 @@ test('estimación de costo según el flujo', () => {
   const veo = e.items.find((i) => i.label.startsWith('Escenas con Veo'));
   assert.equal(veo.usd, 22.08); // 23 escenas × 8 s × $0.12
   assert.ok(e.total > veo.usd);
+  // Modo mixto (el predeterminado al crear piezas): Veo en 7 de 23 escenas y el resto con imágenes.
+  const m = estimate({ nodes: defaultFlow().map((n) => (n.type === 'Escenas' ? { ...n, tool: 'Google Veo (API)' } : n)), targetSeconds: 180, settings: { veoModel: 'fast', resolution: '1080p', sceneMode: 'mixto' } });
+  assert.equal(m.items.find((i) => i.label.startsWith('Escenas con Veo')).usd, 6.72);
+  assert.equal(m.items.find((i) => i.label.startsWith('Escenas con imágenes')).usd, 1.12);
+  assert.ok(m.total < 12, `total mixto ${m.total}`);
+  assert.ok(m.fromCredits > 0 && Math.abs(m.extra + m.fromCredits - m.total) < 0.02);
+});
+
+test('modo mixto: gancho, personaje y el resto repartido', () => {
+  const sc = (chars) => Array.from({ length: 23 }, (_, i) => ({ character: chars.includes(i) }));
+  assert.deepEqual(pickVeoScenes(sc([]), 'veo').length, 23);
+  assert.deepEqual(pickVeoScenes(sc([]), 'imagenes'), []);
+  assert.deepEqual(pickVeoScenes(sc([5, 9, 15]), 'mixto'), [0, 1, 5, 9, 15, 19, 22]);
+  const spread = pickVeoScenes(sc([]), 'mixto');
+  assert.equal(spread.length, 7);
+  assert.ok(spread.includes(0) && spread.includes(1) && spread.at(-1) > 15, String(spread));
 });
 
 const stores = [['memoria', async () => createMemoryStore()]];
@@ -185,7 +202,7 @@ for (const [label, makeStore] of stores) test(`producción de punta a punta (${l
   assert.equal(est.estimate.scenes, 4);
   assert.equal((await call('POST', '/api/productions', { campaignId: campaign.id, targetSeconds: 30, costLimit: 0.5 })).status, 400);
 
-  const created = await call('POST', '/api/productions', { campaignId: campaign.id, targetSeconds: 30, resolution: '1080p', veoModel: 'fast', costLimit: 20 });
+  const created = await call('POST', '/api/productions', { campaignId: campaign.id, targetSeconds: 30, resolution: '1080p', veoModel: 'fast', sceneMode: 'veo', costLimit: 20 });
   assert.equal(created.status, 201);
   const id = created.data.production.id;
 
@@ -245,7 +262,7 @@ for (const [label, makeStore] of stores) test(`producción de punta a punta (${l
   // Límite de costo: falla antes de pagar escenas de más y se puede reintentar con un límite mayor
   const before = calls.filter((c) => c.includes(':predictLongRunning')).length;
   const tight = await store.createProduction(ws, { campaignId: campaign.id, channelId: channel.id, workflowVersion: 1, nodes, topic: 'Otro tema', targetSeconds: 30,
-    settings: { resolution: '1080p', veoModel: 'fast' }, costLimit: 1, createdBy: 1 });
+    settings: { resolution: '1080p', veoModel: 'fast', sceneMode: 'mixto' }, costLimit: 1, createdBy: 1 });
   engine.kick();
   const failed = await until(async () => { const p = (await call('GET', `/api/productions/${tight.id}`)).data.production; return ['failed', 'awaiting_approval', 'done'].includes(p.status) ? p : null; });
   assert.equal(failed.status, 'failed');
@@ -255,5 +272,9 @@ for (const [label, makeStore] of stores) test(`producción de punta a punta (${l
   assert.equal(retried.status, 200);
   const waiting2 = await until(async () => { const p = (await call('GET', `/api/productions/${tight.id}`)).data.production; return ['failed', 'awaiting_approval', 'done'].includes(p.status) ? p : null; });
   assert.equal(waiting2.status, 'awaiting_approval', waiting2.error || '');
+  // Mixto con 4 escenas: 2 con Veo (gancho) y 2 con imágenes de Gemini; más la miniatura.
+  assert.equal(calls.filter((c) => c.includes(':predictLongRunning')).length, before + 2);
+  assert.equal(imageBodies.length, 1 + 2 + 1);
+  assert.match(waiting2.steps.find((st) => st.type === 'Escenas').summary, /2 escenas con Veo y 2 con imágenes/);
   assert.equal((await call('POST', `/api/productions/${tight.id}/cancel`, {})).data.production.status, 'canceled');
 });

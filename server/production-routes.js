@@ -1,7 +1,7 @@
 import { stat } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import path from 'node:path';
-import { estimate } from './engine/pricing.js';
+import { estimate, SCENE_MODES } from './engine/pricing.js';
 import { upgradeNodes } from './catalog.js';
 
 const FILES = { 'final.mp4': 'video/mp4', 'thumb.jpg': 'image/jpeg', 'captions.srt': 'application/x-subrip' };
@@ -16,7 +16,8 @@ export function registerProductionRoutes(route, { store, engine, HttpError, read
     if (targetSeconds < 30 || targetSeconds > 900) throw new HttpError(400, 'La duración debe estar entre 30 segundos y 15 minutos.', { field: 'targetSeconds' });
     const resolution = body.resolution === '720p' ? '720p' : '1080p';
     const veoModel = ['lite', 'fast', 'standard'].includes(body.veoModel) ? body.veoModel : 'fast';
-    return { targetSeconds, settings: { resolution, veoModel } };
+    const sceneMode = SCENE_MODES.includes(body.sceneMode) ? body.sceneMode : 'mixto';
+    return { targetSeconds, settings: { resolution, veoModel, sceneMode } };
   }
 
   async function flowFor(ws, campaignId) {

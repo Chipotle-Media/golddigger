@@ -116,7 +116,7 @@ Google: publica la pantalla de consentimiento («En producción») para que los 
 - Un solo proceso de trabajo produce una pieza a la vez, como máximo 3 activas. Si el servicio se reinicia, retoma lo pendiente sin volver a pagar las escenas de Veo ya pedidas.
 - Los pasos con «Pedir aprobación» pausan la pieza hasta que alguien la aprueba en el panel.
 - Los archivos se guardan en `/opt/golddigger/data/productions/<id>/`. El VPS necesita `ffmpeg` (`actualizar.sh` lo instala si falta).
-- Veo: clips de 8 s (~$0.12/s con Fast 1080p). Un video de 3 min cuesta alrededor de $22.
+- Escenas, modo **mixto** (predeterminado): Veo en el gancho (2 primeras escenas) y en las escenas con personaje, hasta el 30 %. El resto son imágenes de Gemini con movimiento. Un video de 3 min cuesta unos $10, de los que ~$3 salen de los créditos de ElevenLabs. También hay «Todo con Veo» (~$25) y «Solo imágenes» (~$4).
 
 ### Dirección visual
 

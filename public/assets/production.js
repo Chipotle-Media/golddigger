@@ -151,6 +151,7 @@
         <label class="wide">Tema (opcional)<input name="topic" maxlength="200" placeholder="Déjalo vacío y la investigación propone uno"></label>
         <label>Duración<select name="targetSeconds">${[[120, '2 min'], [150, '2.5 min'], [180, '3 min'], [210, '3.5 min'], [240, '4 min'], [360, '6 min'], [480, '8 min']].map(([v, l]) => `<option value="${v}" ${v === 180 ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
         <label>Resolución<select name="resolution"><option value="1080p">1080p</option><option value="720p">720p</option></select></label>
+        <label class="wide pd-veo">Escenas<select name="sceneMode"><option value="mixto">Mixto: Veo en el gancho y con el personaje, imágenes en movimiento en el resto (recomendado)</option><option value="veo">Todo con Veo (máxima calidad, más caro)</option><option value="imagenes">Solo imágenes en movimiento (lo más barato)</option></select></label>
         <label class="pd-veo">Modelo de Veo<select name="veoModel"><option value="fast">Veo Fast (recomendado)</option><option value="standard">Veo estándar (máxima calidad)</option><option value="lite">Veo Lite (más barato)</option></select></label>
         <label>Límite de costo · USD<input name="costLimit" type="number" min="1" step="1" required></label>
         <div class="wide" id="pd-estimate"><p class="gd-note">Calculando costo…</p></div>
@@ -166,10 +167,12 @@
       try {
         const r = await gd.api.post('/api/productions/estimate', bodyOf(form));
         lastEstimate = r;
-        form.querySelector('.pd-veo').hidden = !r.usesVeo;
+        form.querySelectorAll('.pd-veo').forEach((el) => { el.hidden = !r.usesVeo; });
+        form.veoModel.closest('label').hidden = !r.usesVeo || form.sceneMode.value === 'imagenes';
         if (!touchedLimit) form.costLimit.value = Math.max(Math.ceil(r.estimate.total * 1.25), Math.ceil(r.suggestedLimit));
         const ch = r.channel;
-        box.innerHTML = `<div class="pd-estimate"><strong>Costo estimado: ${money(r.estimate.total)} USD</strong><ul>${r.estimate.items.map((i) => `<li>${esc(i.label)} <b>${money(i.usd)}</b></li>`).join('')}</ul>
+        box.innerHTML = `<div class="pd-estimate"><strong>Costo estimado: ${money(r.estimate.total)} USD</strong><ul>${r.estimate.items.map((i) => `<li>${esc(i.label)}${i.included ? ' <span class="gd-note">(créditos de tu plan)</span>' : ''} <b>${money(i.usd)}</b></li>`).join('')}</ul>
+          ${r.estimate.fromCredits ? `<p>De esto, <b>${money(r.estimate.fromCredits)}</b> sale de los créditos de tu plan de ElevenLabs. Pago aparte estimado: <b>${money(r.estimate.extra)} USD</b>.</p>` : ''}
           <p>${r.estimate.scenes} escenas de 8 s. Si el gasto llega al límite, la pieza se detiene antes de pagar más.</p>
           <p>Dirección visual: ${r.visual.type ? esc(r.visual.type) + (r.visual.character ? ' · personaje «' + esc(r.visual.character) + '»' : '') + ` · ${r.visual.refs} referencia(s)` : 'sin definir (puedes definirla en la campaña → Dirección visual)'}${r.visual.refs && form.veoModel.value === 'lite' ? ' · <b>Veo Lite no usa referencias</b>' : ''}</p>
           ${r.publishes ? (ch?.connected ? `<p>Al final se sube en <b>privado</b> a «${esc(ch.name)}», después de tu aprobación en Control de calidad.</p>` : `<p class="gd-error">El canal «${esc(ch?.name || '')}» no está conectado con YouTube: conéctalo en Conexiones o cambia la Publicación a «Manual».</p>`) : '<p>La publicación es manual: podrás descargar el video.</p>'}</div>`;
@@ -193,7 +196,7 @@
   }
   const bodyOf = (form) => ({
     campaignId: Number(form.campaignId.value), topic: form.topic.value, targetSeconds: Number(form.targetSeconds.value),
-    resolution: form.resolution.value, veoModel: form.veoModel.value, costLimit: Number(form.costLimit.value)
+    resolution: form.resolution.value, veoModel: form.veoModel.value, sceneMode: form.sceneMode.value, costLimit: Number(form.costLimit.value)
   });
 
   // ── Acciones ───────────────────────────────────────────────────────────────

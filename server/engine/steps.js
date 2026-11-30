@@ -3,7 +3,7 @@ import path from 'node:path';
 import * as C from './clients.js';
 import * as M from './media.js';
 import * as yt from '../youtube.js';
-import { PRICES, SCENE_SECONDS, sceneCount, tokenCost, veoRate } from './pricing.js';
+import { PRICES, SCENE_SECONDS, sceneCount, tokenCost, veoCap, veoRate } from './pricing.js';
 
 /**
  * Un ejecutor por tipo de proceso del flujo. Cada uno recibe `ctx` (ver runner.js) y devuelve
@@ -164,7 +164,15 @@ export const EXECUTORS = {
     if (!scenes?.length) throw new StepError('No hay guion con escenas.');
     await mkdir(ctx.file('scenes'), { recursive: true });
     const tool = ctx.node.tool;
-    if (tool === 'Google Veo (API)') return veoScenes(ctx, scenes);
+    if (tool === 'Google Veo (API)') {
+      const mode = ctx.production.settings?.sceneMode || 'veo';
+      const picks = pickVeoScenes(scenes, mode);
+      if (picks.length === scenes.length) return veoScenes(ctx, scenes);
+      const rest = scenes.map((_, i) => i).filter((i) => !picks.includes(i));
+      const a = picks.length ? await veoScenes(ctx, scenes, picks) : null;
+      await imageScenes(ctx, scenes, rest);
+      return { summary: `${picks.length} escenas con Veo y ${rest.length} con imágenes de Gemini en movimiento${a?.refsNote || ''}` };
+    }
     if (tool === 'Biblioteca de clips') return stockScenes(ctx, scenes);
     if (tool === 'Gemini Imágenes' || tool === 'OpenAI Imágenes') return imageScenes(ctx, scenes);
     return { skipped: true, summary: 'Sin generador de escenas: se usará fondo liso.' };
@@ -346,7 +354,22 @@ export function scenePrompt(ctx, sc) {
   return parts.join(' ');
 }
 
-async function veoScenes(ctx, scenes) {
+/** Índices de escenas para Veo: el gancho (2 primeras) y luego las que tienen al personaje, hasta el tope del modo. */
+export function pickVeoScenes(scenes, mode) {
+  const n = scenes.length;
+  const cap = veoCap(n, mode);
+  if (cap >= n) return scenes.map((_, i) => i);
+  const picks = [];
+  const add = (i) => { if (picks.length < cap && i >= 0 && i < n && !picks.includes(i)) picks.push(i); };
+  add(0); add(1);
+  scenes.forEach((sc, i) => { if (sc.character) add(i); });
+  // Lo que quede del tope se reparte a lo largo del video para que no todo el movimiento esté al inicio.
+  for (let k = cap; k >= 1; k--) add(Math.round((k * (n - 1)) / cap));
+  for (let i = 0; i < n; i++) add(i);
+  return picks.sort((a, b) => a - b);
+}
+
+async function veoScenes(ctx, scenes, only = null) {
   const key = await ctx.key('google_ai');
   const settings = ctx.production.settings || {};
   const model = await C.veoModel(ctx.f, key, settings.veoModel || 'fast');
@@ -399,13 +422,14 @@ async function veoScenes(ctx, scenes) {
   }
 
   // Dos escenas a la vez: más rápido sin chocar con los límites de Veo.
+  const queue = only || scenes.map((_, i) => i);
   let next = 0;
-  const workers = Array.from({ length: Math.min(2, scenes.length) }, async () => {
-    while (next < scenes.length) { const i = next++; await one(i); }
+  const workers = Array.from({ length: Math.min(2, queue.length) }, async () => {
+    while (next < queue.length) { const i = queue[next++]; await one(i); }
   });
   await Promise.all(workers);
   const usedRefs = refs.length ? ` · ${refs.length} referencia(s) visual(es)` : (/lite/.test(model) && (await ctx.references()).length ? ' · Veo Lite no admite referencias' : '');
-  return { summary: `${scenes.length} escenas generadas con ${model.replace('models/', '')} (${resolution})${usedRefs}` };
+  return { summary: `${queue.length} escenas generadas con ${model.replace('models/', '')} (${resolution})${usedRefs}`, refsNote: usedRefs };
 }
 
 async function stockScenes(ctx, scenes) {
@@ -431,10 +455,10 @@ async function stockScenes(ctx, scenes) {
   return { summary: `${found} de ${scenes.length} escenas con clips de ${provider === 'pixabay' ? 'Pixabay' : 'Pexels'}` };
 }
 
-async function imageScenes(ctx, scenes) {
+async function imageScenes(ctx, scenes, only = null) {
   const key = await ctx.key('google_ai');
   const refs = await ctx.references();
-  for (let i = 0; i < scenes.length; i++) {
+  for (const i of only || scenes.map((_, k) => k)) {
     const sc = scenes[i];
     const rel = `scenes/scene_${pad(i)}.mp4`;
     if (sc.clip === rel && await exists(ctx.file(rel))) continue;

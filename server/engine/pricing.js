@@ -15,6 +15,9 @@ export const PRICES = {
 };
 
 export const SCENE_SECONDS = 8;
+export const SCENE_MODES = ['mixto', 'veo', 'imagenes'];
+/** Escenas que van con Veo según el modo: «mixto» = gancho (2 primeras) + escenas con personaje, hasta 30 % del total. */
+export const veoCap = (n, mode) => (mode === 'mixto' ? Math.min(n, Math.max(2, Math.ceil(n * 0.3))) : mode === 'imagenes' ? 0 : n);
 export const sceneCount = (targetSeconds) => Math.max(2, Math.round(targetSeconds / SCENE_SECONDS));
 
 export function veoRate(settings = {}) {
@@ -37,18 +40,23 @@ export function estimate({ nodes, targetSeconds, settings }) {
   const voice = has('Narración');
   if (voice && voice.tool !== 'Manual') {
     const chars = targetSeconds * 15;
-    items.push({ label: `Voz · ${voice.tool}`, usd: chars * (voice.tool.startsWith('OpenAI') ? PRICES.openaiSpeechPerChar : PRICES.elevenSpeechPerChar) });
+    items.push({ label: `Voz · ${voice.tool}`, included: !voice.tool.startsWith('OpenAI'), usd: chars * (voice.tool.startsWith('OpenAI') ? PRICES.openaiSpeechPerChar : PRICES.elevenSpeechPerChar) });
   }
   const sc = has('Escenas');
   if (sc?.tool === 'Google Veo (API)') {
-    items.push({ label: `Escenas con Veo · ${scenes} × ${SCENE_SECONDS} s (${settings.veoModel || 'fast'}, ${settings.resolution || '1080p'})`, usd: scenes * SCENE_SECONDS * veoRate(settings) });
+    const nVeo = veoCap(scenes, settings.sceneMode);
+    if (nVeo) items.push({ label: `Escenas con Veo · ${nVeo} × ${SCENE_SECONDS} s (${settings.veoModel || 'fast'}, ${settings.resolution || '1080p'})`, usd: nVeo * SCENE_SECONDS * veoRate(settings) });
+    if (scenes - nVeo) items.push({ label: `Escenas con imágenes de Gemini en movimiento · ${scenes - nVeo}`, usd: (scenes - nVeo) * PRICES.geminiImage });
   } else if (sc?.tool === 'Gemini Imágenes' || sc?.tool === 'OpenAI Imágenes') {
     items.push({ label: `Escenas con imágenes · ${scenes}`, usd: scenes * PRICES.geminiImage });
   }
   const music = has('Música');
-  if (music?.tool === 'ElevenLabs Music') items.push({ label: 'Música · ElevenLabs', usd: (targetSeconds / 60) * PRICES.elevenMusicPerMinute });
+  if (music?.tool === 'ElevenLabs Music') items.push({ label: 'Música · ElevenLabs', included: true, usd: (targetSeconds / 60) * PRICES.elevenMusicPerMinute });
   const thumb = has('Miniatura');
   if (thumb?.tool === 'Gemini Imágenes') items.push({ label: 'Miniatura · Gemini', usd: PRICES.geminiImage });
   const total = items.reduce((a, b) => a + b.usd, 0);
-  return { scenes, items: items.map((i) => ({ ...i, usd: Math.round(i.usd * 100) / 100 })), total: Math.round(total * 100) / 100 };
+  // Lo de ElevenLabs se descuenta primero de los créditos del plan mensual; solo se paga aparte si se acaban.
+  const included = items.filter((i) => i.included).reduce((a, b) => a + b.usd, 0);
+  const r2 = (x) => Math.round(x * 100) / 100;
+  return { scenes, items: items.map((i) => ({ ...i, usd: r2(i.usd) })), total: r2(total), fromCredits: r2(included), extra: r2(total - included) };
 }
