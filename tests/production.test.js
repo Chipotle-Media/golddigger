@@ -11,7 +11,7 @@ import { hashPassword } from '../server/auth.js';
 import { createEngine } from '../server/engine/runner.js';
 import { ffmpeg, hasFfmpeg, duration, hasAudio } from '../server/engine/media.js';
 import { estimate } from '../server/engine/pricing.js';
-import { pickVeoScenes } from '../server/engine/steps.js';
+import { pickVeoScenes, overlap } from '../server/engine/steps.js';
 import { defaultFlow } from '../server/catalog.js';
 
 const FF = await hasFfmpeg();
@@ -28,6 +28,13 @@ test('estimación de costo según el flujo', () => {
   assert.equal(m.items.find((i) => i.label.startsWith('Escenas con imágenes')).usd, 1.12);
   assert.ok(m.total < 12, `total mixto ${m.total}`);
   assert.ok(m.fromCredits > 0 && Math.abs(m.extra + m.fromCredits - m.total) < 0.02);
+});
+
+test('parecido con la referencia: frases repetidas', () => {
+  const ref = 'En el planeta todavía quedan cuatro animales que cuando ven a una persona no ven a una persona sino a su comida';
+  assert.ok(overlap(ref, ref) > 0.9);
+  assert.equal(overlap('Hay muy pocas especies que nos consideran presa; la primera vive en los manglares de la India', ref), 0);
+  assert.ok(overlap('Dicen que en el planeta todavía quedan cuatro animales que cuando ven a una persona sienten hambre', ref) > 0.3);
 });
 
 test('modo mixto: gancho, personaje y el resto repartido', () => {
@@ -59,10 +66,11 @@ for (const [label, makeStore] of stores) test(`producción de punta a punta (${l
   // Archivos de muestra que devuelven los proveedores simulados
   await ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=440:duration=6', '-c:a', 'libmp3lame', path.join(tmp, 'voz.mp3')]);
   await ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=220:duration=8', '-c:a', 'libmp3lame', path.join(tmp, 'musica.mp3')]);
+  await ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=330:duration=26', '-c:a', 'libmp3lame', path.join(tmp, 'toma.mp3')]);
   await ffmpeg(['-f', 'lavfi', '-i', 'testsrc=size=1280x720:rate=24:duration=8', '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-preset', 'ultrafast', path.join(tmp, 'clip.mp4')]);
   await ffmpeg(['-f', 'lavfi', '-i', 'testsrc=size=1536x1024', '-frames:v', '1', path.join(tmp, 'img.png')]);
   const media = {
-    voz: await readFile(path.join(tmp, 'voz.mp3')), musica: await readFile(path.join(tmp, 'musica.mp3')),
+    voz: await readFile(path.join(tmp, 'voz.mp3')), toma: await readFile(path.join(tmp, 'toma.mp3')), musica: await readFile(path.join(tmp, 'musica.mp3')),
     clip: await readFile(path.join(tmp, 'clip.mp4')), img: (await readFile(path.join(tmp, 'img.png'))).toString('base64')
   };
 
@@ -97,6 +105,12 @@ for (const [label, makeStore] of stores) test(`producción de punta a punta (${l
       else out = { result: 'ok' };
       if (isOpenAI) return json(200, { choices: [{ message: { content: JSON.stringify(out) } }], usage: { prompt_tokens: 800, completion_tokens: 300 } });
       return json(200, { content: [{ type: 'text', text: 'Aquí está: ' + JSON.stringify(out) }], usage: { input_tokens: 1000, output_tokens: 500 } });
+    }
+    if (u.host === 'api.elevenlabs.io' && u.pathname.endsWith('/with-timestamps')) {
+      // Una sola toma de 26 s con marcas de tiempo repartidas entre los caracteres.
+      const text = JSON.parse(opts.body).text;
+      const step = 25.5 / text.length;
+      return json(200, { audio_base64: media.toma.toString('base64'), alignment: { characters: [...text], character_start_times_seconds: [...text].map((_, i) => i * step), character_end_times_seconds: [...text].map((_, i) => (i + 1) * step) } });
     }
     if (u.host === 'api.elevenlabs.io' && u.pathname.startsWith('/v1/text-to-speech/')) return new Response(media.voz, { status: 200 });
     if (u.host === 'api.elevenlabs.io' && u.pathname === '/v1/music') {
@@ -219,6 +233,8 @@ for (const [label, makeStore] of stores) test(`producción de punta a punta (${l
   assert.match(waiting.waitingReason, /Control de calidad/);
   assert.equal(waiting.title, 'La ciudad que desapareció del mapa');
   assert.equal(waiting.scenes.length, 4);
+  assert.match(waiting.steps.find((st) => st.type === 'Narración').summary, /Narración de corrido en una toma/);
+  assert.equal(calls.filter((c) => c.includes('/with-timestamps')).length, 1, 'todo el guion en una sola llamada');
   assert.match(waiting.steps.find((st) => st.type === 'Investigación').summary, /inspirado en «Los 4 animales que cazan humanos» \(50× lo normal en Animales Animados\)/);
   assert.equal(waiting.research.inspiration.url, 'https://youtu.be/video0000cx');
   assert.ok(waiting.scenes.every((s) => s.hasClip));
@@ -301,4 +317,14 @@ for (const [label, makeStore] of stores) test(`producción de punta a punta (${l
   assert.equal(ownDone.title, 'La ciudad que desapareció del mapa'); // el título final lo proponen los metadatos
   assert.equal(ownDone.scenes.map((x) => x.narration).join(' '), 'En 1911, el faro de Isla Negra se apagó por última vez. Nadie volvió a subir sus escaleras. El Archivista encontró la bitácora del último guardián. ¿Qué vio esa noche?');
   assert.match(ownDone.steps.find((st) => st.type === 'Revisión').summary, /tu texto se conserva/);
+
+  // Basado en un video de referencia (como con NoteGPT): guion nuevo, mismo tema, sin copiar frases.
+  const transcript = Array.from({ length: 6 }, (_, i) => `En el planeta todavía quedan animales que cazan personas y el número ${i + 1} vive en los manglares, donde nadie lo espera.`).join(' ');
+  assert.equal((await call('POST', '/api/productions', { campaignId: campaign.id, refTranscript: transcript, refUrl: 'https://ejemplo.com/x', costLimit: 20 })).status, 400);
+  const refP = (await call('POST', '/api/productions', { campaignId: campaign.id, refTranscript: transcript, refUrl: 'https://www.youtube.com/watch?v=abcdefghijk', targetSeconds: 30, sceneMode: 'imagenes', costLimit: 20 })).data.production;
+  engine.kick();
+  const refDone = await until(async () => { const p = (await call('GET', `/api/productions/${refP.id}`)).data.production; return ['failed', 'awaiting_approval', 'done'].includes(p.status) ? p : null; });
+  assert.equal(refDone.status, 'awaiting_approval', refDone.error || '');
+  assert.equal(refDone.steps.find((st) => st.type === 'Investigación').status, 'skipped');
+  assert.match(refDone.steps.find((st) => st.type === 'Guion').summary, /basado en la referencia \(0 % de frases en común\)/);
 });

@@ -25,12 +25,22 @@ export function productionStarter({ store, engine, HttpError }) {
       if (targetSeconds > 900) throw new HttpError(400, `Tu guion dura unos ${Math.round(targetSeconds / 60)} min; el máximo por pieza es 15 min.`, { field: 'ownScript' });
       targetSeconds = Math.max(30, targetSeconds);
     }
+    let ref = null;
+    if (!own && typeof body.refTranscript === 'string' && body.refTranscript.trim()) {
+      const transcript = body.refTranscript.trim();
+      if (transcript.length > MAX_SCRIPT_CHARS) throw new HttpError(400, `La transcripción es demasiado larga (máximo ${MAX_SCRIPT_CHARS.toLocaleString('es-MX')} caracteres).`, { field: 'refTranscript' });
+      if (transcript.split(/\s+/).length < 40) throw new HttpError(400, 'La transcripción es muy corta: pega el texto completo del video de referencia.', { field: 'refTranscript' });
+      const url = typeof body.refUrl === 'string' ? body.refUrl.trim() : '';
+      if (url && !/^https:\/\/([\w-]+\.)*(youtube\.com|youtu\.be|tiktok\.com)\//i.test(url)) throw new HttpError(400, 'El enlace debe ser de YouTube o TikTok.', { field: 'refUrl' });
+      ref = { url: url.slice(0, 300), transcript };
+    }
     if (targetSeconds < 30 || targetSeconds > 900) throw new HttpError(400, 'La duración debe estar entre 30 segundos y 15 minutos.', { field: 'targetSeconds' });
     const resolution = body.resolution === '720p' ? '720p' : '1080p';
     const veoModel = ['lite', 'fast', 'standard'].includes(body.veoModel) ? body.veoModel : 'fast';
     const sceneMode = SCENE_MODES.includes(body.sceneMode) ? body.sceneMode : 'mixto';
     const settings = { resolution, veoModel, sceneMode };
     if (own) Object.assign(settings, { ownScript: body.ownScript.trim(), scenes: own.scenes.length });
+    if (ref) settings.refScript = ref;
     return { targetSeconds, settings, own };
   }
 

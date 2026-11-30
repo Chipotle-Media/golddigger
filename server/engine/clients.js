@@ -126,6 +126,19 @@ export async function elevenSpeech(f, key, { text, voiceId = DEFAULT_VOICE, out,
   await writeFile(out, await binary(res, 'ElevenLabs'));
 }
 
+/** Narración de corrido con marcas de tiempo por carácter (para repartir la voz entre escenas). */
+export async function elevenSpeechTimed(f, key, { text, voiceId = DEFAULT_VOICE, out, model = 'eleven_multilingual_v2', previousText, nextText }) {
+  const body = await json(await f(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}/with-timestamps?output_format=mp3_44100_128`, {
+    method: 'POST', headers: { 'xi-api-key': key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, model_id: model, ...(previousText ? { previous_text: previousText.slice(-600) } : {}), ...(nextText ? { next_text: nextText.slice(0, 600) } : {}) }),
+    signal: T(300000)
+  }), 'ElevenLabs');
+  const a = body.alignment || body.normalized_alignment;
+  if (!body.audio_base64 || !a?.character_start_times_seconds?.length) throw new ProviderError('ElevenLabs no devolvió marcas de tiempo.');
+  await writeFile(out, Buffer.from(body.audio_base64, 'base64'));
+  return { starts: a.character_start_times_seconds, ends: a.character_end_times_seconds, chars: a.characters };
+}
+
 export async function elevenMusic(f, key, { prompt, seconds, out }) {
   const ms = Math.min(600000, Math.max(10000, Math.round(seconds * 1000)));
   const res = await f('https://api.elevenlabs.io/v1/music?output_format=mp3_44100_128', {

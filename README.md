@@ -131,6 +131,20 @@ Reglas del piloto:
 
 Código en `server/autopilot.js` (revisa cada 5 min) y `server/engine/inspiration.js`.
 
+### Guion basado en un video de referencia
+
+En **Nueva pieza → Guion → Basado en un video de referencia** pegas la transcripción y, si quieres, el enlace.
+
+Claude escribe un guion nuevo:
+- mismo tema y misma estructura;
+- otras palabras, otros ejemplos y al menos 3 datos nuevos.
+
+Si más del 12 % de las secuencias de 5 palabras coinciden con la referencia, se reescribe una vez. Si sigue igual de parecido, el paso falla.
+
+### Narración de corrido
+
+Con ElevenLabs, el guion se narra en una sola toma por `with-timestamps`, en bloques de hasta ~4,500 caracteres. Después se corta entre escenas, en las pausas. Si la API no devuelve marcas de tiempo, se narra escena por escena.
+
 ### Guion propio
 
 En **Nueva pieza → Guion → Tengo mi guion** pegas o subes un .txt o .md. El texto se narra palabra por palabra y se divide en escenas de unas 18 palabras. Se aceptan estos elementos:

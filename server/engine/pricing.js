@@ -35,7 +35,7 @@ export function estimate({ nodes, targetSeconds, settings }) {
   const scenes = settings.scenes || sceneCount(targetSeconds);
   const items = [];
   const has = (type) => nodes.find((n) => n.type === type);
-  const textSteps = nodes.filter((n) => ['Investigación', 'Guion', 'Revisión', 'Metadatos', 'Personalizado'].includes(n.type) && n.tool !== 'Manual' && !(settings.ownScript && n.type === 'Investigación')).length;
+  const textSteps = nodes.filter((n) => ['Investigación', 'Guion', 'Revisión', 'Metadatos', 'Personalizado'].includes(n.type) && n.tool !== 'Manual' && !((settings.ownScript || settings.refScript) && n.type === 'Investigación')).length;
   if (textSteps) items.push({ label: `Texto con IA (${textSteps} pasos)`, usd: 0.06 * textSteps });
   const voice = has('Narración');
   if (voice && voice.tool !== 'Manual') {

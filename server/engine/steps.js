@@ -67,6 +67,99 @@ async function llm(ctx, { system, prompt, maxTokens }) {
   return r.data;
 }
 
+/** Narración de corrido: bloques de hasta ~4,500 caracteres con marcas de tiempo; se corta entre escenas, en las pausas. */
+async function continuousNarration(ctx, key, voiceId) {
+  const scenes = ctx.data.scenes;
+  const groups = [];
+  let cur = [];
+  for (let i = 0; i < scenes.length; i++) {
+    const len = cur.reduce((a, k) => a + scenes[k].narration.length + 1, 0);
+    if (cur.length && len + scenes[i].narration.length > 4500) { groups.push(cur); cur = []; }
+    cur.push(i);
+  }
+  if (cur.length) groups.push(cur);
+  let total = 0;
+  for (let g = 0; g < groups.length; g++) {
+    const idx = groups[g];
+    const text = idx.map((k) => scenes[k].narration).join(' ');
+    const take = `voice/take_${pad(g)}.mp3`;
+    await ctx.checkBudget(text.length * PRICES.elevenSpeechPerChar);
+    const al = await C.elevenSpeechTimed(ctx.f, key, {
+      text, voiceId, out: ctx.file(take),
+      previousText: g > 0 ? groups[g - 1].map((k) => scenes[k].narration).join(' ') : undefined,
+      nextText: g < groups.length - 1 ? groups[g + 1].map((k) => scenes[k].narration).join(' ') : undefined
+    });
+    await ctx.charge(text.length * PRICES.elevenSpeechPerChar);
+    const takeSeconds = await M.duration(ctx.file(take));
+    const at = (i, which) => Math.min(takeSeconds, (which === 'end' ? al.ends : al.starts)[Math.max(0, Math.min(i, al.starts.length - 1))] || 0);
+    // Posición de cada escena en el texto (las marcas vienen por carácter).
+    let pos = 0;
+    const spans = idx.map((k) => { const s = pos; pos += scenes[k].narration.length + 1; return [s, s + scenes[k].narration.length - 1]; });
+    const cuts = [0];
+    for (let j = 1; j < idx.length; j++) cuts.push((at(spans[j - 1][1], 'end') + at(spans[j][0], 'start')) / 2);
+    cuts.push(null);
+    for (let j = 0; j < idx.length; j++) {
+      const sc = scenes[idx[j]];
+      const rel = `voice/scene_${pad(idx[j])}.mp3`;
+      await M.cutAudio({ input: ctx.file(take), start: cuts[j], end: cuts[j + 1], out: ctx.file(rel) });
+      sc.audio = rel;
+      sc.audioSeconds = await M.duration(ctx.file(rel));
+      // Sin silencios añadidos: los cortes ya caen en las pausas naturales; solo un respiro entre bloques.
+      sc.seconds = Math.max(1.5, Math.round((sc.audioSeconds + (j === idx.length - 1 && g < groups.length - 1 ? 0.3 : 0)) * 100) / 100);
+      total += sc.seconds;
+    }
+    await ctx.save();
+  }
+  ctx.data.narration = { mode: 'continua', takes: groups.length };
+  await ctx.save();
+  return { summary: `Narración de corrido en ${groups.length === 1 ? 'una toma' : groups.length + ' tomas'} · ${Math.round(total)} s repartidos en ${scenes.length} escenas` };
+}
+
+/** Parecido entre dos textos: proporción de secuencias de 5 palabras del nuevo que ya estaban en la referencia. */
+export function overlap(newText, refText, n = 5) {
+  const toks = (t) => String(t).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9ñ\s]/g, ' ').split(/\s+/).filter(Boolean);
+  const grams = (w) => { const out = []; for (let i = 0; i + n <= w.length; i++) out.push(w.slice(i, i + n).join(' ')); return out; };
+  const ref = new Set(grams(toks(refText)));
+  const mine = grams(toks(newText));
+  if (!mine.length) return 0;
+  return mine.filter((g) => ref.has(g)).length / mine.length;
+}
+export const MAX_OVERLAP = 0.12;
+
+/** Guion basado en un video de referencia: mismo tema y estructura, con palabras, ejemplos y datos propios. */
+async function referenceScript(ctx) {
+  if (ctx.node.tool === 'Manual') throw new StepError('Para escribir a partir de una referencia elige Claude en el paso Guion.');
+  const ref = ctx.production.settings.refScript;
+  const n = sceneCount(ctx.production.targetSeconds);
+  let feedback = '';
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const r = await llm(ctx, {
+      maxTokens: 12000,
+      system: 'Eres guionista de videos de YouTube en español neutro de México. Partes de un video que funcionó y escribes uno NUEVO y mejor: mismo tema y misma estructura (tipo de gancho, número y orden de puntos, ritmo, cierre), pero con tus palabras, otros ejemplos y datos nuevos verificables.',
+      prompt: `${brief(ctx)}\n\nVideo de referencia${ref.url ? ` (${ref.url})` : ''}. Transcripción:\n<<<\n${ref.transcript.slice(0, 20000)}\n>>>\n\n` +
+        'Reglas: no copies frases ni oraciones de la transcripción (ni casi iguales); cambia los ejemplos y agrega al menos 3 datos que la referencia no menciona; mejora el gancho; no menciones al otro canal.\n' + feedback +
+        `Escribe el guion en exactamente ${n} escenas de ${SCENE_SECONDS} segundos.\n` +
+        `- "narration": lo que dice la voz, en español, entre 15 y 19 palabras. La primera escena es el gancho; la última cierra con una pregunta al público.\n` +
+        '- "visual": la toma en INGLÉS para el generador (sujeto, acción, encuadre, cámara, luz). Sin texto en pantalla, logotipos ni personas reales conocidas.\n' +
+        '- "keywords": 2 a 4 palabras en inglés para buscar un clip de stock.\n' +
+        '- "character": true si aparece el personaje recurrente (nómbralo sin describir su físico).\n' +
+        '- "style": una frase en inglés con el estilo visual común.\n\n' +
+        'Devuelve: {"title": "título propio (distinto al de la referencia)", "style": "...", "newFacts": ["dato nuevo"], "scenes": [{"narration": "...", "visual": "...", "keywords": "...", "character": false}]}'
+    });
+    const script = normalizeScript(r, Math.max(2, Math.floor(n * 0.7)));
+    if (!script) throw new StepError('El guion llegó incompleto.', { retryable: true });
+    const sim = overlap(script.scenes.map((s) => s.narration).join(' '), ref.transcript);
+    if (sim > MAX_OVERLAP) {
+      if (attempt === 1) { feedback = `IMPORTANTE: el intento anterior repitió ${Math.round(sim * 100)} % de frases de la referencia. Reescribe todo con palabras propias.\n`; continue; }
+      throw new StepError(`El guion quedó demasiado parecido a la referencia (${Math.round(sim * 100)} % de frases repetidas). Reintenta o usa otra referencia.`);
+    }
+    ctx.data.script = { ...script, basedOn: { url: ref.url || null, similarity: Math.round(sim * 1000) / 10 }, newFacts: Array.isArray(r.newFacts) ? r.newFacts.slice(0, 10).map(String) : [] };
+    ctx.data.scenes = script.scenes.map((s) => ({ ...s }));
+    await ctx.setProduction({ title: script.title || ctx.production.title, topic: ctx.production.topic || script.title });
+    return { summary: `${script.scenes.length} escenas · «${script.title}» · basado en la referencia (${Math.round(sim * 100)} % de frases en común)` };
+  }
+}
+
 /** Guion propio: se divide en escenas sin tocar el texto; Claude solo escribe las tomas (o se usan las notas del equipo). */
 async function ownScript(ctx) {
   const own = parseOwnScript(ctx.production.settings.ownScript);
@@ -140,6 +233,7 @@ export const EXECUTORS = {
   async 'Investigación'(ctx) {
     if (ctx.node.tool === 'Manual') return manualSkip('Investigación');
     if (ctx.production.settings?.ownScript) return { skipped: true, summary: 'Guion propio: no hace falta investigar el tema.' };
+    if (ctx.production.settings?.refScript) return { skipped: true, summary: 'Basado en un video de referencia: el guion trae el tema y datos nuevos.' };
     const prev = ctx.data.previousTitles?.length ? `\nNo repitas estos temas ya producidos: ${ctx.data.previousTitles.join(' · ')}` : '';
     // Estrategia de referencias: temas que ya demostraron funcionar en canales del nicho (sin copiar guiones ni títulos).
     const proven = ctx.production.topic ? null : await provenTopics(ctx);
@@ -164,6 +258,7 @@ export const EXECUTORS = {
 
   async 'Guion'(ctx) {
     if (ctx.production.settings?.ownScript) return ownScript(ctx);
+    if (ctx.production.settings?.refScript) return referenceScript(ctx);
     if (ctx.node.tool === 'Manual') throw new StepError('El guion es necesario para producir el video; elige Claude en este paso.');
     const n = sceneCount(ctx.production.targetSeconds);
     const research = ctx.data.research ? `\nInvestigación previa: ${JSON.stringify(ctx.data.research)}` : '';
@@ -224,6 +319,13 @@ export const EXECUTORS = {
     const key = await ctx.key(openai ? 'openai' : 'elevenlabs');
     await mkdir(ctx.file('voice'), { recursive: true });
     const voice = extra(ctx.node, /voz|voice/i);
+    // Como en ElevenLabs a mano: todo el guion en una toma (entonación continua) y luego se reparte por escena.
+    if (!openai && !scenes.every((sc) => sc.audio)) {
+      try { return await continuousNarration(ctx, key, voice || C.DEFAULT_VOICE); } catch (err) {
+        if (err instanceof StepError || err.status === 401 || err.status === 402 || err.status === 429) throw err;
+        ctx.data.narrationNote = `Narración por escena (sin marcas de tiempo: ${err.message})`;
+      }
+    }
     let chars = 0;
     for (let i = 0; i < scenes.length; i++) {
       const sc = scenes[i];

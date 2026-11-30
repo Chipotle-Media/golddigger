@@ -148,13 +148,18 @@
     modal(`<div class="gd-panelhead"><div><h2>Nueva pieza</h2><p>Se produce con el flujo guardado de la campaña.</p></div>${button('Cerrar', 'close')}</div>
       <form id="pd-form" class="gd-form" novalidate>
         <label class="wide">Campaña<select name="campaignId">${gd.campaigns.map((c) => `<option value="${c.id}" ${c.id === pick.id ? 'selected' : ''}>${esc(c.name)} · ${esc(gd.channels.find((ch) => ch.id === c.channelId)?.name || '')}</option>`).join('')}</select></label>
-        <label class="wide">Guion<select name="scriptMode"><option value="ia">Lo escribe Claude</option><option value="propio">Tengo mi guion</option></select></label>
+        <label class="wide">Guion<select name="scriptMode"><option value="ia">Lo escribe Claude (tema libre o del piloto)</option><option value="referencia">Basado en un video de referencia</option><option value="propio">Tengo mi guion</option></select></label>
+        <div class="wide pd-ref" hidden>
+          <label>Enlace del video de referencia (opcional)<input name="refUrl" maxlength="300" placeholder="https://www.youtube.com/watch?v=…"></label>
+          <label>Transcripción del video<textarea name="refTranscript" rows="8" maxlength="30000" placeholder="Pega aquí la transcripción completa (en YouTube: «…» → «Mostrar transcripción», o con NoteGPT)."></textarea></label>
+          <p class="gd-note">Claude escribe un guion nuevo sobre el mismo tema y con la misma estructura (gancho, puntos, cierre), pero con sus palabras, otros ejemplos y datos nuevos. Si queda demasiado parecido a la referencia, se reescribe; así el canal no cae en contenido repetido.</p>
+        </div>
         <div class="wide pd-own" hidden>
           <label>Tu guion<textarea name="ownScript" rows="12" maxlength="30000" placeholder="# Título del video&#10;&#10;Primer párrafo de narración. Se lee tal cual lo escribas.&#10;Visual: lo que quieres que se vea en este párrafo (opcional)&#10;&#10;Segundo párrafo…"></textarea></label>
           <div class="gd-flex"><label>O sube un archivo (.txt o .md)<input type="file" name="scriptFile" accept=".txt,.md,text/plain,text/markdown"></label><span class="gd-note" id="pd-own-count"></span></div>
           <p class="gd-note">Se narra palabra por palabra. Separa los bloques con una línea en blanco; si un bloque lleva «Visual: …» o una nota [entre corchetes], las escenas de ese bloque la siguen. Si no, Claude propone las tomas con tu Dirección visual. La duración sale del largo del texto (~150 palabras por minuto).</p>
         </div>
-        <label class="wide pd-ia">Tema (opcional)<input name="topic" maxlength="200" placeholder="Déjalo vacío y la investigación propone uno"></label>
+        <label class="wide pd-ia pd-topic">Tema (opcional)<input name="topic" maxlength="200" placeholder="Déjalo vacío y la investigación propone uno"></label>
         <label class="pd-ia">Duración<select name="targetSeconds">${[[120, '2 min'], [150, '2.5 min'], [180, '3 min'], [210, '3.5 min'], [240, '4 min'], [360, '6 min'], [480, '8 min']].map(([v, l]) => `<option value="${v}" ${v === 180 ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
         <label>Resolución<select name="resolution"><option value="1080p">1080p</option><option value="720p">720p</option></select></label>
         <label class="wide pd-veo">Escenas<select name="sceneMode"><option value="mixto">Mixto: Veo en el gancho y con el personaje, imágenes en movimiento en el resto (recomendado)</option><option value="veo">Todo con Veo (máxima calidad, más caro)</option><option value="imagenes">Solo imágenes en movimiento (lo más barato)</option></select></label>
@@ -167,14 +172,17 @@
     const form = document.getElementById('pd-form');
     let lastEstimate = null, touchedLimit = false;
     const own = () => form.scriptMode.value === 'propio';
+    const refMode = () => form.scriptMode.value === 'referencia';
     const syncMode = () => {
       form.querySelector('.pd-own').hidden = !own();
-      form.querySelectorAll('.pd-ia').forEach((el) => { el.hidden = own(); });
+      form.querySelector('.pd-ref').hidden = !refMode();
+      form.querySelectorAll('.pd-ia').forEach((el) => { el.hidden = own() || (refMode() && el.classList.contains('pd-topic')); });
       const words = form.ownScript.value.trim().split(/\s+/).filter(Boolean).length;
       document.getElementById('pd-own-count').textContent = words ? `${words.toLocaleString('es-MX')} palabras · ≈ ${Math.max(0.5, Math.round(words / 150 * 2) / 2)} min` : '';
     };
     form.scriptMode.addEventListener('change', syncMode);
     form.ownScript.addEventListener('input', () => { syncMode(); clearTimeout(estTimer); estTimer = setTimeout(update, 600); });
+    form.refTranscript.addEventListener('input', () => { clearTimeout(estTimer); estTimer = setTimeout(update, 600); });
     form.scriptFile.addEventListener('change', () => {
       const file = form.scriptFile.files[0];
       if (!file) return;
@@ -187,6 +195,7 @@
     const update = async () => {
       const box = document.getElementById('pd-estimate');
       if (!box) return;
+      if (refMode() && !form.refTranscript.value.trim()) { box.innerHTML = '<p class="gd-note">Pega la transcripción del video de referencia.</p>'; return; }
       if (own() && !form.ownScript.value.trim()) { box.innerHTML = '<p class="gd-note">Pega o sube tu guion para calcular la duración y el costo.</p>'; return; }
       try {
         const r = await gd.api.post('/api/productions/estimate', bodyOf(form));
@@ -223,6 +232,7 @@
   const bodyOf = (form) => ({
     campaignId: Number(form.campaignId.value), topic: form.topic.value, targetSeconds: Number(form.targetSeconds.value),
     ownScript: form.scriptMode.value === 'propio' ? form.ownScript.value : '',
+    refTranscript: form.scriptMode.value === 'referencia' ? form.refTranscript.value : '', refUrl: form.scriptMode.value === 'referencia' ? form.refUrl.value : '',
     resolution: form.resolution.value, veoModel: form.veoModel.value, sceneMode: form.sceneMode.value, costLimit: Number(form.costLimit.value)
   });
 

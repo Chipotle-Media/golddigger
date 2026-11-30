@@ -98,6 +98,13 @@ export async function assemble({ segments, narrations, durations, music, out, wo
   return total;
 }
 
+/** Corta un tramo de audio (re-codificado para que el corte sea exacto). */
+export async function cutAudio({ input, start, end, out }) {
+  const args = ['-i', input, '-ss', Math.max(0, start).toFixed(3)];
+  if (end !== null && end !== undefined) args.push('-to', end.toFixed(3));
+  await ffmpeg([...args, '-ac', '2', '-ar', '44100', '-c:a', 'libmp3lame', '-b:a', '160k', out]);
+}
+
 /** Miniatura de YouTube: 1280×720 JPG (Google pide menos de 2 MB). */
 export async function thumbnail({ input, out, atSeconds }) {
   const pre = atSeconds !== undefined ? ['-ss', String(atSeconds)] : [];
