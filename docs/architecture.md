@@ -88,7 +88,7 @@ Crear un adaptador por proveedor que declare funciones, modelos, entradas, salid
 
 - OpenAI y Claude: conectar mediante API desde el backend.
 - Google: validar acceso a generación de video por API; la interfaz Flow y la API no son equivalentes.
-- Suno: el acceso autorizado a generación y los derechos comerciales están pendientes de verificar. No asumir disponibilidad de una API pública ni sustituirla automáticamente por un tercero.
+- Música: ElevenLabs Music por API (Suno se retiró: no ofrece API pública).
 - YouTube: autorización por canal, carga, procesamiento, metadatos, miniatura, fecha, cuotas y recuperación de fallos.
 - Música y recursos: guardar fuente, licencia y restricciones de uso.
 

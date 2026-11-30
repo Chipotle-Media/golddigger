@@ -87,7 +87,7 @@ for (const [label, makeStore] of stores) test(`conexiones (${label}): llaves cif
   assert.equal(ov.google.configured, false);
   assert.match(ov.google.redirectUri, /\/api\/youtube\/callback$/);
   assert.equal(ov.providers.find((p) => p.id === 'anthropic').status, 'disconnected');
-  assert.equal(ov.providers.find((p) => p.id === 'suno').status, 'unavailable');
+  assert.equal(ov.providers.find((p) => p.id === 'suno'), undefined, 'Suno ya no forma parte de las conexiones');
   assert.equal((await editor('GET', '/api/integrations')).data.canManage, false);
 
   // Llaves de API

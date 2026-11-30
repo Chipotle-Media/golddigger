@@ -49,13 +49,12 @@
     },
     "Música": {
       "tools": [
-        "Biblioteca musical",
         "ElevenLabs Music",
-        "Suno (acceso por validar)",
+        "Biblioteca musical",
         "Manual"
       ],
       "output": "Pista instrumental con licencia",
-      "prompt": "Instrumental sutil, sin letra. Conservar licencia y créditos."
+      "prompt": "Instrumental sutil, sin letra, acorde al tono del video. Duración igual a la del montaje."
     },
     "Montaje": {
       "tools": [
@@ -321,16 +320,6 @@
         "YouTube API",
         "YouTube Analytics"
       ]
-    },
-    {
-      "id": "suno",
-      "name": "Suno",
-      "purpose": "Música original",
-      "kind": "unavailable",
-      "note": "Suno no ofrece una API pública: solo un programa de socios por invitación. Para música por API usa ElevenLabs Music o la Biblioteca musical.",
-      "tools": [
-        "Suno (acceso por validar)"
-      ]
     }
   ],
   "builtinTools": [
@@ -338,5 +327,8 @@
     "Motor de montaje",
     "Reglas de Golddigger",
     "Biblioteca musical"
-  ]
+  ],
+  "retiredTools": {
+    "Suno (acceso por validar)": "ElevenLabs Music"
+  }
 }

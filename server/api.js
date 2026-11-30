@@ -1,7 +1,7 @@
 import { hashPassword, verifyPassword, newSessionToken, hashToken, parseCookies, sessionCookie, clearedCookie,
   SESSION_COOKIE, SESSION_DAYS, LoginLimiter } from './auth.js';
 import { validateCampaign, validateWorkflow, validateCredentials, validateNewPassword, validateEmail, validateChannel, ValidationError } from './validate.js';
-import { defaultFlow } from './catalog.js';
+import { defaultFlow, upgradeNodes } from './catalog.js';
 import { registerConnectionRoutes } from './connections.js';
 
 const MAX_BODY = 256 * 1024;
@@ -201,7 +201,7 @@ export function createApi({ store, secureCookies = false, limiter = new LoginLim
   route('GET', '/api/campaigns/:id/workflow', async ({ params, session }) => {
     const wf = await store.getWorkflow(session.workspace.id, intId(params.id));
     if (!wf) throw new HttpError(404, 'Campaña no encontrada.');
-    return { workflow: wf.nodes ? wf : { ...wf, nodes: defaultFlow(), isDefault: true } };
+    return { workflow: wf.nodes ? { ...wf, nodes: upgradeNodes(wf.nodes) } : { ...wf, nodes: defaultFlow(), isDefault: true } };
   });
 
   route('PUT', '/api/campaigns/:id/workflow', async ({ req, params, session }) => {

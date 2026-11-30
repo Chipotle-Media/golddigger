@@ -158,6 +158,13 @@ for (const [label, makeStore] of stores) {
     assert.equal((await call('PUT', `/api/campaigns/${cid}/workflow`, { nodes: badTool, baseVersion: 1 })).status, 400);
     const badDep = structuredClone(nodes); badDep[2].deps = ['no-existe'];
     assert.equal((await call('PUT', `/api/campaigns/${cid}/workflow`, { nodes: badDep, baseVersion: 1 })).status, 400);
+    // Flujos guardados con Suno pasan a ElevenLabs Music al leerse y al guardarse
+    const music = nodes.findIndex((n) => n.type === 'Música');
+    assert.equal(nodes[music].tool, 'ElevenLabs Music');
+    const legacy = structuredClone(nodes); legacy[music].tool = 'Suno (acceso por validar)';
+    const up = await call('PUT', `/api/campaigns/${cid}/workflow`, { nodes: legacy, baseVersion: 1 });
+    assert.equal(up.status, 200);
+    assert.equal(up.data.workflow.nodes[music].tool, 'ElevenLabs Music');
     const s2 = await call('PUT', `/api/campaigns/${cid}/workflow`, { nodes: nodes.slice(0, 3), baseVersion: 1 });
     assert.equal(s2.data.workflow.version, 2);
     assert.equal((await call('GET', `/api/campaigns/${cid}/workflow`)).data.workflow.nodes.length, 3);

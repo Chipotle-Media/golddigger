@@ -1,4 +1,4 @@
-import { catalog } from './catalog.js';
+import { catalog, upgradeNodes } from './catalog.js';
 
 export class ValidationError extends Error {
   constructor(message, field) { super(message); this.field = field; this.status = 400; }
@@ -70,6 +70,7 @@ const ID = /^[A-Za-z0-9_-]{1,40}$/;
 
 /** Revalida en el servidor el flujo que arma el editor: nunca se confía en la validación del navegador. */
 export function validateWorkflow(nodes) {
+  nodes = upgradeNodes(nodes);
   if (!Array.isArray(nodes) || !nodes.length) fail('El flujo debe tener al menos un proceso.');
   if (nodes.length > catalog.limits.maxNodes) fail(`Máximo ${catalog.limits.maxNodes} procesos por flujo.`);
   const ids = new Set();
