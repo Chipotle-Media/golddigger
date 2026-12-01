@@ -262,20 +262,29 @@ function typePrompt(text) {
   document.execCommand('insertText', false, text);
   return ed.innerText.trim().slice(0, 30) === text.trim().slice(0, 30);
 }
-function tileSources() { return { count: document.querySelectorAll('flow-grid-tile-container').length, srcs: [...document.querySelectorAll('flow-image-tile img')].map((i) => i.src), first: document.querySelector('flow-grid-tile-container')?.getAttribute('aria-label') || '' }; }
+/** Marca los mosaicos que ya estaban antes de generar: así solo cuentan los nuevos (resultado o error), aunque la cuadrícula tenga cientos. */
+function tileSources() {
+  for (const t of document.querySelectorAll('flow-grid-tile-container')) t.dataset.gdOld = '1';
+  const snack = [...document.querySelectorAll('[role=alert], .mat-mdc-snack-bar-label')].map((t) => t.innerText || '').join(' | ');
+  return { count: document.querySelectorAll('flow-grid-tile-container').length, srcs: [...document.querySelectorAll('flow-grid-tile-container img')].map((i) => i.src), snack };
+}
 function newResult(before) {
-  // Flow pone la generación nueva al principio de la cuadrícula: se espera a que haya un mosaico más y se toma el primero.
-  const tiles = [...document.querySelectorAll('flow-grid-tile-container')];
-  if (tiles.length > before.count) {
-    const img = tiles[0].querySelector('flow-image-tile img, img');
-    if (img && img.complete && Math.max(img.naturalWidth, img.naturalHeight) >= 700 && !before.srcs.includes(img.src)) return { src: img.src, label: tiles[0].getAttribute('aria-label') || '' };
-  }
+  // Flow pone la generación nueva al principio de la cuadrícula. Solo se miran los mosaicos que no estaban antes (sin marca)
+  // o que muestran una imagen que no estaba; las tarjetas de error viejas ya no cuentan.
   const seen = new Set(before.srcs);
-  const fresh = null;
-  if (fresh) return { src: fresh.src };
-  const busy = /\d{1,3}\s?%/.test([...document.querySelectorAll('flow-grid-tile-container')].slice(0, 6).map((t) => t.innerText).join(' '));
-  const err = [...document.querySelectorAll('flow-grid-tile-container, [role=alert], .mat-mdc-snack-bar-label')].slice(0, 8).map((t) => t.innerText || '').find((t) => /no se pudo|error|infring|política|policy|couldn.t|failed|inténtalo/i.test(t));
-  return { busy, error: err ? err.replace(/\s+/g, ' ').slice(0, 200) : null };
+  const tiles = [...document.querySelectorAll('flow-grid-tile-container')].slice(0, 6);
+  const fresh = tiles.filter((t) => !t.dataset.gdOld || [...t.querySelectorAll('img')].some((i) => i.src && !seen.has(i.src)));
+  for (const t of fresh) {
+    const img = [...t.querySelectorAll('img')].find((i) => i.src && !seen.has(i.src));
+    if (img && img.complete && Math.max(img.naturalWidth, img.naturalHeight) >= 700) return { src: img.src, label: t.getAttribute('aria-label') || '' };
+  }
+  const txt = fresh.map((t) => t.innerText || '').join(' | ');
+  const busy = /\d{1,3}\s?%/.test(txt) || fresh.length > 0 && !/no se pudo|error|failed|couldn.t/i.test(txt);
+  const snack = [...document.querySelectorAll('[role=alert], .mat-mdc-snack-bar-label')].map((t) => t.innerText || '').join(' | ');
+  const newSnack = snack && snack !== before.snack ? snack : '';
+  const err = [txt, newSnack].find((t) => /no se pudo|error|infring|política|policy|couldn.t|failed|inténtalo|límite|limit/i.test(t));
+  const msg = err ? err.replace(/\b(warning|refresh|undo|delete_forever|close)\b/g, '').replace(/\s+/g, ' ').trim().slice(0, 200) : null;
+  return { busy: busy && !err, error: msg, limit: Boolean(msg && /límite de uso|usage limit|rate limit|demasiadas|too many/i.test(msg)) };
 }
 async function fetchAsDataUrl(src) {
   const r = await fetch(src, { credentials: 'include' });
@@ -358,8 +367,13 @@ async function runJob(job) {
   try {
     const tab = await flowTab();
     tabId = tab.id;
-    // Flow no responde a clics en pestañas ocultas: se pone al frente dentro de su ventana (conviene tenerla en una ventana aparte).
-    if (!tab.active) { await chrome.tabs.update(tabId, { active: true }); await sleep(1200); }
+    // Con el depurador conectado y el foco emulado, Flow se comporta como pestaña visible aunque esté de fondo o minimizada:
+    // no hace falta ponerla al frente y puedes seguir trabajando en otras pestañas.
+    await attach(tabId);
+    if ((await inPage(tabId, () => document.visibilityState)) !== 'visible' && !tab.active) {
+      await log('Flow seguía oculta: la pongo al frente en su ventana');
+      await chrome.tabs.update(tabId, { active: true }); await sleep(1200);
+    }
     await pressEscape(tabId); // cierra menús o ventanas que hayan quedado abiertos
     await log(`Pestaña de Flow lista (${tab.url.slice(0, 60)})`);
     await ensureSettings(tabId, job.aspect);
@@ -382,13 +396,14 @@ async function runJob(job) {
     const t0 = Date.now();
     let res = null;
     while (Date.now() - t0 < 240000) {
-      await sleep(3000);
+      await sleep(2000);
       res = await inPage(tabId, newResult, before);
       if (res?.src) break;
-      if (res?.error && !res.busy && Date.now() - t0 > 8000) throw Object.assign(new Error(`Flow: ${res.error}`), { retry: false });
+      if (res?.limit) throw Object.assign(new Error(`Flow: ${res.error}`), { limit: true });
+      if (res?.error && !res.busy && Date.now() - t0 > 6000) throw Object.assign(new Error(`Flow: ${res.error}`), { retry: false });
     }
     if (!res?.src) throw Object.assign(new Error('Flow no entregó la imagen en 4 minutos.'), { retry: true });
-    await sleep(1500);
+    await sleep(400);
     const image = await inPage(tabId, fetchAsDataUrl, res.src);
     await api(`/api/extension/jobs/${job.id}/result`, { method: 'POST', body: JSON.stringify({ image }) });
     await log(`Imagen recibida de Flow: «${(res.label || '').slice(0, 60)}»`);
@@ -399,7 +414,8 @@ async function runJob(job) {
     await log(`✗ ${what}: ${err.message}`);
     const c = await cfg();
     await chrome.storage.local.set({ failed: c.failed + 1 });
-    await api(`/api/extension/jobs/${job.id}/result`, { method: 'POST', body: JSON.stringify({ error: err.message, retry: err.retry !== false }) }).catch(() => {});
+    await api(`/api/extension/jobs/${job.id}/result`, { method: 'POST', body: JSON.stringify({ error: err.message, retry: err.retry !== false, limit: Boolean(err.limit) }) }).catch(() => {});
+    if (err.limit) return 'limit';
   }
 }
 
@@ -431,7 +447,12 @@ async function tick() {
     for (let i = 0; i < 200; i++) {
       const { job } = await api('/api/extension/next', { method: 'POST', body: '{}' });
       if (!job) { await setStatus('Esperando trabajos de Golddigger…'); break; }
-      await runJob(job);
+      if ((await runJob(job)) === 'limit') {
+        // Flow pide esperar: se pausa unos minutos y se sigue solo (el trabajo vuelve a la cola sin gastar intento).
+        await setStatus('Flow pidió una pausa por límite de uso; sigo en 5 minutos…');
+        await log('Pausa de 5 minutos por el límite de uso de Flow');
+        for (let w = 0; w < 30 && (await cfg()).running; w++) await sleep(10000);
+      }
       if (!(await cfg()).running) break;
       if (await selfUpdate()) return; // versión nueva disponible: se recarga entre una imagen y otra
     }

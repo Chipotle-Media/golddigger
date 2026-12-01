@@ -83,7 +83,7 @@ export function createMemoryStore() {
       Object.assign(j, { status, error, updatedAt: now() });
       const { workspaceId, ...rest } = j; return clone(rest);
     },
-    async releaseFlowJob(ws, jid) { const j = db.jobs.find((x) => x.workspaceId === ws && x.id === jid && x.status === 'claimed'); if (j) j.status = 'pending'; },
+    async releaseFlowJob(ws, jid, { refund = false } = {}) { const j = db.jobs.find((x) => x.workspaceId === ws && x.id === jid && x.status === 'claimed'); if (j) { j.status = 'pending'; if (refund) j.attempts = Math.max(0, (j.attempts || 0) - 1); } },
     async listFlowJobs(ws, projectId) { return db.jobs.filter((j) => j.workspaceId === ws && j.projectId === projectId && j.status !== 'canceled').map(({ workspaceId, ...r }) => clone(r)); },
 
     async createExtensionToken(ws, { userId, tokenHash, label }) { db.extTokens.push({ id: id(), workspaceId: ws, userId, tokenHash, label, lastSeen: null, createdAt: now(), revokedAt: null }); },

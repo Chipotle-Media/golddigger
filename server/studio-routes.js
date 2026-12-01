@@ -102,7 +102,7 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
   /** El personaje solo se adjunta en las escenas donde aparece («the main character»); así no se «disfraza» a otros sujetos. */
   const usesCharacter = (d, sc) => Boolean(d.settings?.character || d.character?.needed) && /main character/i.test(sc?.prompt || '');
   const needsCharacterImage = (d) => Boolean(d.character?.needed && !d.settings?.character);
-  const characterPrompt = (d) => [styleOf(d), d.settings?.styleRef ? 'Match the art style, colors and lighting of the style reference image' : '',
+  const characterPrompt = (d) => [styleOf(d), d.settings?.styleRef ? 'Use the attached style reference image ONLY for its art style, color palette, lighting and texture; do not copy its subject, composition, people or objects' : '',
     `Character design: ${d.character?.description || 'the main character of the story'}`, 'full body, standing, front three-quarter view, friendly expression, plain light background, centered, no text, no logos'].filter(Boolean).join('. ');
   /** Imágenes que acompañan a cada generación: estilo (siempre) y personaje (solo donde aparece). Escena 0 = diseño del personaje. */
   async function refsFor(id, d, n) {
@@ -113,7 +113,8 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
     return out;
   }
   const styleOf = (d) => (d.settings?.style === 'Personalizado' ? (d.settings?.customStyle || '') : STYLE_EN[d.settings?.style] || STYLE_EN['Caricatura 3D estilo Pixar']);
-  const fullPrompt = (d, sc) => [sc.prompt.toLowerCase().includes(styleOf(d).toLowerCase().slice(0, 18)) ? '' : styleOf(d), d.settings?.styleRef ? 'Match the art style, colors and lighting of the style reference image' : '', sc.prompt, usesCharacter(d, sc) ? 'The main character must look exactly like the character in the reference image.' : '', `Aspect ratio ${d.settings?.aspect || '16:9'}. No text, no letters, no logos, no watermarks.`]
+  // La escena va primero (el generador le da más peso a lo primero); el estilo y la referencia solo aportan el «look».
+  const fullPrompt = (d, sc) => [sc.prompt, sc.prompt.toLowerCase().includes(styleOf(d).toLowerCase().slice(0, 18)) ? '' : `Art style: ${styleOf(d)}`, d.settings?.styleRef ? 'Use the attached style reference image ONLY for its art style, color palette, lighting and texture; do not copy its subject, composition, people or objects' : '', usesCharacter(d, sc) ? 'The main character must look exactly like the character in the reference image.' : '', `Aspect ratio ${d.settings?.aspect || '16:9'}. No text, no letters, no logos, no watermarks.`]
     .filter(Boolean).join('. ').replace(/\.\./g, '.');
 
   // ── Proyectos ───────────────────────────────────────────────────────────────
@@ -272,7 +273,7 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
           (manualChar ? `El equipo ya subió un personaje principal${d0.character?.name ? ` llamado ${d0.character.name}` : ''}: úsalo (needed: true).\n` : '') +
           `Título: ${script.title || ''}\n\nFragmentos (${parts.length}):\n${parts.map((t, i) => `${i + 1}. ${t}`).join('\n')}\n\n` +
           '1) "character": si un personaje recurrente hace la historia más atractiva y coherente, needed=true, un nombre corto en español y su descripción visual en INGLÉS (edad, complexión, cara, pelo, ropa, colores, accesorios), coherente con el estilo. Si el video funciona mejor sin personaje (solo animales, lugares u objetos), needed=false.\n' +
-          `2) "prompts": para CADA fragmento, en el mismo orden y exactamente ${parts.length}, un prompt en INGLÉS de 25 a 60 palabras: sujeto, acción, entorno, encuadre e iluminación. Cuando aparezca el personaje escribe literalmente "the main character" (sin describir su físico, eso lo da la imagen de referencia). No pongas el estilo en cada prompt. Sin texto en la imagen.\n` +
+          `2) "prompts": para CADA fragmento, en el mismo orden y exactamente ${parts.length}, un prompt en INGLÉS de 25 a 60 palabras: sujeto, acción, entorno, encuadre e iluminación. Que cada imagen se vea claramente distinta a la anterior: cambia el sujeto, el lugar, el plano (gran plano general, plano medio, primer plano, detalle, vista aérea, contrapicado, por encima del hombro…), la hora del día y la paleta de color; nunca repitas el mismo plano o sujeto en dos escenas seguidas. Empieza directamente por el sujeto (nunca con «photograph of», «illustration of» ni con el estilo). Cuando aparezca el personaje escribe literalmente "the main character" (sin describir su físico, eso lo da la imagen de referencia). No pongas el estilo en cada prompt. Sin texto en la imagen.\n` +
           'Devuelve: {"character": {"needed": true, "name": "...", "description": "..."}, "prompts": ["..."]}'
       });
       const prompts = Array.isArray(r.prompts) ? r.prompts.map((x) => String(x || '').trim()) : [];

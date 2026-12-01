@@ -155,7 +155,7 @@ for (const [label, makeStore] of stores) test(`estudio de punta a punta (${label
   for (;;) {
     const { job } = (await call('POST', '/api/extension/next', {}, extH)).data;
     if (!job) break;
-    assert.match(job.prompt, /^3D animated cartoon, Pixar-like style/);
+    if (job.scene > 0) assert.match(job.prompt, /^\S.*\. Art style: 3D animated cartoon, Pixar-like style/);
     const { refs } = (await call('GET', `/api/extension/jobs/${job.id}/refs`, undefined, extH)).data;
     if (job.scene === 0) {
       assert.match(job.prompt, /Character design: A short cheerful explorer/);

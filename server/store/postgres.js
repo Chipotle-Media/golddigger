@@ -181,7 +181,7 @@ export async function createPostgresStore(connectionString) {
       const r = (await q('UPDATE flow_jobs SET status = $3, error = $4, updated_at = now() WHERE workspace_id = $1 AND id = $2 RETURNING *', [ws, id, status, error])).rows[0];
       return r ? toJob(r) : null;
     },
-    async releaseFlowJob(ws, id) { await q(`UPDATE flow_jobs SET status = 'pending', updated_at = now() WHERE workspace_id = $1 AND id = $2 AND status = 'claimed'`, [ws, id]); },
+    async releaseFlowJob(ws, id, { refund = false } = {}) { await q(`UPDATE flow_jobs SET status = 'pending', attempts = GREATEST(0, attempts - $3), updated_at = now() WHERE workspace_id = $1 AND id = $2 AND status = 'claimed'`, [ws, id, refund ? 1 : 0]); },
     async listFlowJobs(ws, projectId) {
       return (await q(`SELECT * FROM flow_jobs WHERE workspace_id = $1 AND project_id = $2 AND status <> 'canceled' ORDER BY id`, [ws, projectId])).rows.map(toJob);
     },

@@ -18,6 +18,8 @@ APP_USER=golddigger
 NODE="$BASE/node/bin/node"
 ESTADO="$BASE/data/estado_actualizacion.json"
 FORZAR=0; [ "${1:-}" = "--ahora" ] && FORZAR=1
+FALLO_COMMIT="$BASE/data/.fallo_commit"   # último commit que no pasó las pruebas
+REINICIADO=0
 
 COMO() { if [ "$(id -un)" = "$APP_USER" ]; then "$@"; else sudo -H -u "$APP_USER" "$@"; fi; }
 fecha() { date '+%Y-%m-%dT%H:%M:%S'; }
@@ -65,6 +67,9 @@ REMOTO="$(COMO git -C "$DIR" ls-remote -q origin refs/heads/main 2>/tmp/gd_lsrem
 if [ -z "$REMOTO" ]; then estado "error" "No se pudo consultar GitHub: $(tail -n 2 /tmp/gd_lsremote.err)"; exit 1; fi
 if [ "$REMOTO" = "$ANTES" ] && [ "$FORZAR" -eq 0 ] && deps_ok; then exit 0; fi   # al día: silencioso
 
+# El mismo commit que ya falló se reintenta como mucho cada 20 minutos (no en cada vuelta).
+if [ "$FORZAR" -eq 0 ] && [ "$(cat "$FALLO_COMMIT" 2>/dev/null)" = "$REMOTO" ] && [ $(( $(date +%s) - $(stat -c %Y "$FALLO_COMMIT") )) -lt 1200 ]; then exit 0; fi
+
 if ! COMO git -C "$DIR" fetch -q origin main 2>/tmp/gd_fetch.err; then
   estado "error" "No se pudo descargar de GitHub: $(tail -n 2 /tmp/gd_fetch.err)"; exit 1
 fi
@@ -78,7 +83,9 @@ regresar() {
     COMO git -C "$DIR" reset -q --hard "$ANTES"
     deps_ok || instalar_deps || true
     COMO bash -c "git -C '$DIR' rev-parse --short HEAD > '$DIR/VERSION'"
-    systemctl restart golddigger
+    # Si fallaron las pruebas, el servicio sigue corriendo la versión anterior: no se reinicia (no se cortan videos en curso).
+    [ "$REINICIADO" -eq 1 ] && systemctl restart golddigger
+    echo "$NUEVO" > "$FALLO_COMMIT"
     estado "error" "$1 Se regresó a la versión ${ANTES:0:7}."
   else
     estado "error" "$1"
@@ -100,6 +107,8 @@ fi
 
 COMO bash -c "git -C '$DIR' rev-parse --short HEAD > '$DIR/VERSION'"
 systemctl restart golddigger
+REINICIADO=1
+rm -f "$FALLO_COMMIT"
 
 PORT="$(grep -E '^PORT=' "$BASE/.env" | cut -d= -f2)"; PORT="${PORT:-3010}"
 for _ in $(seq 1 20); do

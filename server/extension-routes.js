@@ -111,6 +111,8 @@ export function registerExtensionRoutes(route, { store, dataDir, studio, HttpErr
     if (job.status !== 'claimed') return { ok: true, ignored: true };
     if (body.error) {
       const msg = String(body.error).slice(0, 400);
+      // «Límite de uso» de Flow: no es culpa del trabajo; vuelve a la cola sin gastar intento.
+      if (body.limit) { await store.releaseFlowJob(t.workspaceId, job.id, { refund: true }); return { ok: true, retry: true }; }
       if (body.retry && job.attempts < 3) { await store.releaseFlowJob(t.workspaceId, job.id); return { ok: true, retry: true }; }
       await store.finishFlowJob(t.workspaceId, job.id, { status: 'failed', error: msg });
       return { ok: true };
