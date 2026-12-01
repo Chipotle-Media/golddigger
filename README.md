@@ -108,6 +108,32 @@ Llaves y tokens se cifran con AES-256-GCM. La llave maestra se crea sola en `/op
 
 Google: publica la pantalla de consentimiento («En producción») para que los permisos no venzan a los 7 días, y solicita la auditoría de la API de YouTube para que los videos subidos por API puedan ser públicos.
 
+## Estudio (método del video de referencia)
+
+El **Estudio** es la pantalla principal. Sigue paso a paso el método manual (NoteGPT → GPT → Flow → ElevenLabs → editor), pero todo desde Golddigger:
+
+1. **Referencia:** enlace y transcripción del video que funciona en el nicho.
+2. **Guion nuevo:** Claude escribe uno sobre el mismo tema y con la misma estructura, con sus palabras y datos nuevos. Hay control de parecido: si coincide más del 12 %, se reescribe.
+3. **Prompts:** el guion se divide en fragmentos de unas 18 palabras, sin cambiar el texto, y Claude escribe un prompt de imagen por fragmento con el estilo elegido.
+4. **Imágenes:** con un personaje de referencia, una imagen por prompt y el botón «Iniciar». Se generan en **Google Flow** con la extensión de Chrome, en la cuenta del usuario (Nano Banana cuesta 0 puntos). También se pueden generar con Gemini API o subir a mano.
+5. **Voz:** ElevenLabs narra el guion de corrido con marcas de tiempo y se reparte entre las imágenes.
+6. **Video:** imágenes con movimiento suave, voz, música opcional y subtítulos, a 1080p (o 1080×1920).
+7. **YouTube:** se sube en privado con título, descripción, miniatura y subtítulos.
+
+Código: `server/studio-routes.js`, `public/assets/studio.js`, migración `008_estudio.sql`.
+
+### Extensión de Chrome «Golddigger · Flow» (`extension/`)
+
+- Se descarga desde el Estudio (`/api/extension/download`, zip armado al vuelo) y se carga en `chrome://extensions` → Modo de desarrollador → Cargar descomprimida.
+- Se autentica con una llave `gdx_…` creada en el Estudio. En la base solo se guarda su hash. Sus rutas aceptan el origen `chrome-extension://`.
+- Por cada trabajo hace esto:
+  - pide `POST /api/extension/next`;
+  - en una pestaña de flow.google.com/project/… ajusta Imagen, la proporción y x1;
+  - adjunta el personaje (intercepta el `input[type=file]` de «Subir archivo multimedia»);
+  - escribe el prompt en el editor ProseMirror y pulsa «Iniciar generación»;
+  - espera la nueva imagen en `flow-image-tile` y la sube con `POST /api/extension/jobs/:id/result`.
+- Flow ignora los clics sintéticos, así que la extensión usa `chrome.debugger` (`Input.dispatchMouseEvent`) para hacer clics reales.
+
 ## Producción de videos
 
 **Producción → Nueva pieza** ejecuta el flujo de la campaña con los proveedores conectados: investigación, guion (Claude), narración (ElevenLabs), escenas (Veo, Pixabay o imágenes de Gemini), música (ElevenLabs Music), montaje con ffmpeg, miniatura (Gemini Imágenes con las referencias de la campaña), metadatos, control de calidad y publicación en YouTube como **privado**.

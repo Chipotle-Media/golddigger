@@ -1,0 +1,288 @@
+import { DEFAULT_SERVER } from './config.js';
+
+/*
+ * Golddigger · Flow
+ * Toma de Golddigger los prompts pendientes y los genera en Google Flow con la sesión del usuario:
+ *   personaje de referencia → prompt → «Iniciar generación» → espera la imagen → la sube a Golddigger.
+ * Flow solo acepta clics reales, por eso los clics se hacen con chrome.debugger (Chrome muestra un aviso
+ * de «depuración» mientras trabaja). Nada de esto toca contraseñas: usa la sesión de Flow ya abierta.
+ */
+
+const FLOW = 'https://flow.google.com/';
+const state = { busy: false, attached: new Set() };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function cfg() { return chrome.storage.local.get({ server: DEFAULT_SERVER, token: '', running: false, done: 0, failed: 0 }); }
+async function log(msg) {
+  const { log: list = [] } = await chrome.storage.local.get('log');
+  list.unshift(`${new Date().toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', second: '2-digit' })} · ${msg}`);
+  await chrome.storage.local.set({ log: list.slice(0, 60) });
+}
+async function setStatus(status) { await chrome.storage.local.set({ status }); }
+
+async function api(path, opts = {}) {
+  const c = await cfg();
+  if (!c.token) throw new Error('Falta la llave de Golddigger.');
+  const res = await fetch(c.server.replace(/\/$/, '') + path, { ...opts, headers: { Authorization: `Bearer ${c.token}`, 'Content-Type': 'application/json' } });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.message || `Golddigger respondió ${res.status}`);
+  return body;
+}
+
+// ── Pestaña de Flow ───────────────────────────────────────────────────────────
+async function waitTab(tabId, test, ms = 30000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab) throw new Error('Se cerró la pestaña de Flow.');
+    if (tab.status === 'complete' && test(tab)) return tab;
+    await sleep(500);
+  }
+  throw new Error('Flow tardó demasiado en cargar.');
+}
+
+async function flowTab() {
+  const tabs = await chrome.tabs.query({ url: 'https://flow.google.com/project/*' });
+  if (tabs.length) return tabs[0];
+  await log('Abriendo un proyecto nuevo en Google Flow…');
+  let tab = (await chrome.tabs.query({ url: 'https://flow.google.com/*' }))[0];
+  if (!tab) tab = await chrome.tabs.create({ url: FLOW, active: false });
+  else await chrome.tabs.update(tab.id, { url: FLOW });
+  tab = await waitTab(tab.id, (t) => t.url?.startsWith(FLOW));
+  if (/\/about/.test(tab.url) || /accounts\.google/.test(tab.url)) throw new Error('No hay sesión en Google Flow en este Chrome. Abre flow.google.com e inicia sesión.');
+  await sleep(2500);
+  const pos = await inPage(tab.id, findByText, ['Nuevo proyecto', 'New project']);
+  if (!pos) throw new Error('No encontré el botón «Nuevo proyecto» en Flow.');
+  await click(tab.id, pos);
+  return waitTab(tab.id, (t) => /\/project\//.test(t.url || ''), 30000);
+}
+
+// ── Clics reales con el depurador ─────────────────────────────────────────────
+async function attach(tabId) {
+  if (state.attached.has(tabId)) return;
+  await chrome.debugger.attach({ tabId }, '1.3');
+  state.attached.add(tabId);
+}
+chrome.debugger.onDetach.addListener((src) => state.attached.delete(src.tabId));
+async function detachAll() { for (const id of state.attached) await chrome.debugger.detach({ tabId: id }).catch(() => {}); state.attached.clear(); }
+const cdp = (tabId, method, params) => chrome.debugger.sendCommand({ tabId }, method, params);
+
+async function click(tabId, { x, y }) {
+  await attach(tabId);
+  await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+  await sleep(60);
+  await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+  await sleep(400);
+}
+async function pressEscape(tabId) {
+  await attach(tabId);
+  await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await sleep(300);
+}
+
+async function inPage(tabId, func, ...args) {
+  const [r] = await chrome.scripting.executeScript({ target: { tabId }, func, args, world: 'MAIN' });
+  return r?.result;
+}
+
+// ── Funciones que corren dentro de Flow ───────────────────────────────────────
+function findByLabel(labels) {
+  const els = [...document.querySelectorAll('button,[role=button],[role=radio],a')];
+  const el = els.find((e) => labels.includes(e.getAttribute('aria-label')) && e.offsetParent);
+  if (!el) return null;
+  el.scrollIntoView({ block: 'center' });
+  const r = el.getBoundingClientRect();
+  return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+}
+function findByText(texts) {
+  const els = [...document.querySelectorAll('button,[role=button],[role=radio],a,mat-button-toggle')];
+  const el = els.find((e) => e.offsetParent && texts.some((t) => (e.innerText || '').replace(/\s+/g, ' ').trim().endsWith(t)));
+  if (!el) return null;
+  el.scrollIntoView({ block: 'center' });
+  const r = el.getBoundingClientRect();
+  return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+}
+function settingsSummary() {
+  const b = [...document.querySelectorAll('button')].find((e) => ['Activador de ajustes', 'Settings'].includes(e.getAttribute('aria-label')));
+  return b ? b.innerText.replace(/\s+/g, ' ') : null;
+}
+function overlayRadio(text) {
+  const el = [...document.querySelectorAll('.cdk-overlay-container button[role=radio]')].find((e) => e.innerText.replace(/\s+/g, ' ').trim().endsWith(text));
+  if (!el) return null;
+  if (el.getAttribute('aria-checked') === 'true') return { checked: true };
+  const r = el.getBoundingClientRect();
+  return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+}
+function armUpload(b64, mime, name) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const file = new File([bytes], name, { type: mime });
+  const orig = HTMLInputElement.prototype.click;
+  window.__gdUploadDone = false;
+  HTMLInputElement.prototype.click = function () {
+    if (this.type === 'file') {
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      this.files = dt.files;
+      this.dispatchEvent(new Event('change', { bubbles: true }));
+      HTMLInputElement.prototype.click = orig;
+      window.__gdUploadDone = true;
+      return;
+    }
+    return orig.call(this);
+  };
+  setTimeout(() => { HTMLInputElement.prototype.click = orig; }, 20000);
+  return true;
+}
+function clickUpload() {
+  const b = [...document.querySelectorAll('button')].find((e) => ['Subir archivo multimedia', 'Upload media', 'Upload'].includes(e.getAttribute('aria-label')));
+  if (!b) return false;
+  b.click();
+  return true;
+}
+function chipCount() { return document.querySelectorAll('flow-ingredient-chip, .reference-ingredient-chip').length; }
+function closeDialog() {
+  const b = [...document.querySelectorAll('.cdk-overlay-container button')].find((e) => ['Cerrar', 'Close'].includes(e.getAttribute('aria-label')));
+  if (!b) return null;
+  const r = b.getBoundingClientRect();
+  return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+}
+function typePrompt(text) {
+  const ed = document.querySelector('.ProseMirror[contenteditable=true]');
+  if (!ed) return false;
+  ed.focus();
+  document.execCommand('selectAll');
+  document.execCommand('delete');
+  document.execCommand('insertText', false, text);
+  return ed.innerText.trim().slice(0, 30) === text.trim().slice(0, 30);
+}
+function tileSources() { return [...document.querySelectorAll('flow-image-tile img')].map((i) => i.src); }
+function newResult(before) {
+  const seen = new Set(before);
+  const fresh = [...document.querySelectorAll('flow-image-tile img')].find((i) => !seen.has(i.src) && i.naturalWidth > 400 && !/ingrediente|usuario|user/i.test(i.alt || ''));
+  if (fresh) return { src: fresh.src };
+  const busy = /\d{1,3}\s?%/.test([...document.querySelectorAll('flow-grid-tile-container')].slice(0, 6).map((t) => t.innerText).join(' '));
+  const err = [...document.querySelectorAll('flow-grid-tile-container, [role=alert], .mat-mdc-snack-bar-label')].slice(0, 8).map((t) => t.innerText || '').find((t) => /no se pudo|error|infring|política|policy|couldn.t|failed|inténtalo/i.test(t));
+  return { busy, error: err ? err.replace(/\s+/g, ' ').slice(0, 200) : null };
+}
+async function fetchAsDataUrl(src) {
+  const r = await fetch(src, { credentials: 'include' });
+  const b = await r.blob();
+  return new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(b); });
+}
+
+// ── Un trabajo ────────────────────────────────────────────────────────────────
+async function ensureSettings(tabId, aspect) {
+  const sum = await inPage(tabId, settingsSummary);
+  if (sum && sum.includes('x1') && sum.includes(aspect === '9:16' ? '9_16' : '16_9') && !/videocam/.test(sum)) return;
+  const btn = await inPage(tabId, findByLabel, ['Activador de ajustes', 'Settings']);
+  if (!btn) throw new Error('No encontré los ajustes de Flow.');
+  await click(tabId, btn);
+  await sleep(600);
+  for (const t of [['Imagen', 'Image'], [aspect], ['x1']]) {
+    let pos = null;
+    for (const v of t) { pos = await inPage(tabId, overlayRadio, v); if (pos) break; }
+    if (pos && !pos.checked) await click(tabId, pos);
+  }
+  await pressEscape(tabId);
+}
+
+async function attachCharacter(tabId, job) {
+  const ch = await api(`/api/extension/jobs/${job.id}/character`);
+  const before = await inPage(tabId, chipCount);
+  await inPage(tabId, armUpload, ch.data, ch.mime, ch.name);
+  const add = await inPage(tabId, findByLabel, ['Añadir ingredientes a ventana para peticiones', 'Add ingredients to prompt window', 'Add ingredients']);
+  if (!add) throw new Error('No encontré el botón para añadir el personaje en Flow.');
+  await click(tabId, add);
+  await sleep(1200);
+  if (!(await inPage(tabId, clickUpload))) throw new Error('No encontré «Subir archivo multimedia» en Flow.');
+  const t0 = Date.now();
+  while (Date.now() - t0 < 25000) {
+    await sleep(1000);
+    if ((await inPage(tabId, chipCount)) > before) break;
+  }
+  const close = await inPage(tabId, closeDialog);
+  if (close) await click(tabId, close);
+  else await pressEscape(tabId);
+  if ((await inPage(tabId, chipCount)) <= before) throw new Error('El personaje no se adjuntó en Flow.');
+}
+
+async function runJob(job) {
+  await setStatus(`Generando escena ${job.scene}/${job.total} de «${job.project}»`);
+  await log(`Escena ${job.scene}/${job.total} · ${job.project}`);
+  const tab = await flowTab();
+  const tabId = tab.id;
+  try {
+    await ensureSettings(tabId, job.aspect);
+    if (job.hasCharacter) await attachCharacter(tabId, job);
+    if (!(await inPage(tabId, typePrompt, job.prompt))) throw new Error('No pude escribir el prompt en Flow.');
+    const before = await inPage(tabId, tileSources);
+    const go = await inPage(tabId, findByLabel, ['Iniciar generación', 'Start generation', 'Generate']);
+    if (!go) throw new Error('No encontré el botón «Iniciar generación».');
+    await click(tabId, go);
+    const t0 = Date.now();
+    let res = null;
+    while (Date.now() - t0 < 240000) {
+      await sleep(3000);
+      res = await inPage(tabId, newResult, before);
+      if (res?.src) break;
+      if (res?.error && !res.busy && Date.now() - t0 > 8000) throw Object.assign(new Error(`Flow: ${res.error}`), { retry: false });
+    }
+    if (!res?.src) throw Object.assign(new Error('Flow no entregó la imagen en 4 minutos.'), { retry: true });
+    await sleep(1500);
+    const image = await inPage(tabId, fetchAsDataUrl, res.src);
+    await api(`/api/extension/jobs/${job.id}/result`, { method: 'POST', body: JSON.stringify({ image }) });
+    const c = await cfg();
+    await chrome.storage.local.set({ done: c.done + 1 });
+    await log(`✓ Escena ${job.scene} lista`);
+  } catch (err) {
+    await log(`✗ Escena ${job.scene}: ${err.message}`);
+    const c = await cfg();
+    await chrome.storage.local.set({ failed: c.failed + 1 });
+    await api(`/api/extension/jobs/${job.id}/result`, { method: 'POST', body: JSON.stringify({ error: err.message, retry: err.retry !== false }) }).catch(() => {});
+  }
+}
+
+async function tick() {
+  if (state.busy) return;
+  const c = await cfg();
+  if (!c.running || !c.token) return;
+  state.busy = true;
+  try {
+    for (let i = 0; i < 200; i++) {
+      const { job } = await api('/api/extension/next', { method: 'POST', body: '{}' });
+      if (!job) { await setStatus('Esperando trabajos de Golddigger…'); break; }
+      await runJob(job);
+      if (!(await cfg()).running) break;
+    }
+  } catch (err) {
+    await setStatus(`Error: ${err.message}`);
+    await log(`Error: ${err.message}`);
+  } finally {
+    state.busy = false;
+    await detachAll();
+  }
+}
+
+chrome.alarms.create('gd-tick', { periodInMinutes: 0.5 });
+chrome.alarms.onAlarm.addListener((a) => { if (a.name === 'gd-tick') tick(); });
+chrome.runtime.onStartup.addListener(tick);
+chrome.runtime.onInstalled.addListener(tick);
+
+chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+  (async () => {
+    if (msg.type === 'save') {
+      await chrome.storage.local.set({ server: msg.server.replace(/\/$/, ''), token: msg.token.trim() });
+      try { const r = await api('/api/extension/ping'); reply({ ok: true, workspace: r.workspace }); }
+      catch (err) { reply({ ok: false, error: err.message }); }
+      return;
+    }
+    if (msg.type === 'start') { await chrome.storage.local.set({ running: true }); await setStatus('Buscando trabajos…'); reply({ ok: true }); tick(); return; }
+    if (msg.type === 'stop') { await chrome.storage.local.set({ running: false }); await setStatus('En pausa'); reply({ ok: true }); return; }
+    reply({ ok: false });
+  })();
+  return true;
+});

@@ -9,7 +9,7 @@ export function createMemoryStore() {
   let seq = 0;
   const id = () => ++seq;
   const now = () => new Date().toISOString();
-  const db = { users: [], workspaces: [], memberships: [], sessions: new Map(), channels: [], campaigns: [], workflows: [], integrations: [], productions: [], steps: [] };
+  const db = { users: [], workspaces: [], memberships: [], sessions: new Map(), channels: [], campaigns: [], workflows: [], integrations: [], productions: [], steps: [], projects: [], jobs: [], extTokens: [] };
   const clone = (x) => structuredClone(x);
   const publicUser = (u) => ({ id: u.id, email: u.email, name: u.name });
   const channelOut = (c) => {
@@ -41,6 +41,60 @@ export function createMemoryStore() {
     kind: 'memory',
     async migrate() {},
     async close() {},
+
+    // ── Estudio ──
+    async createProject(ws, { channelId = null, title = '', data = {}, createdBy = null }) {
+      const p = { id: id(), workspaceId: ws, channelId, title, data: clone(data), status: 'idle', task: null, error: null, costTotal: 0, createdBy, createdAt: now(), updatedAt: now() };
+      db.projects.push(p);
+      return this.getProject(ws, p.id);
+    },
+    async listProjects(ws) {
+      return db.projects.filter((p) => p.workspaceId === ws).sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1)).map((p) => this._projOut(p));
+    },
+    _projOut(p) { const { workspaceId, ...rest } = p; return clone({ ...rest, createdByName: db.users.find((u) => u.id === p.createdBy)?.name || null }); },
+    async getProject(ws, pid) { const p = db.projects.find((x) => x.workspaceId === ws && x.id === pid); return p ? this._projOut(p) : null; },
+    async updateProject(ws, pid, patch) {
+      const p = db.projects.find((x) => x.workspaceId === ws && x.id === pid);
+      if (!p) return null;
+      for (const k of ['channelId', 'title', 'data', 'status', 'task', 'error']) if (patch[k] !== undefined) p[k] = clone(patch[k]);
+      if (patch.costDelta) p.costTotal += patch.costDelta;
+      p.updatedAt = now();
+      return this._projOut(p);
+    },
+    async deleteProject(ws, pid) { const n = db.projects.length; db.projects = db.projects.filter((x) => !(x.workspaceId === ws && x.id === pid)); db.jobs = db.jobs.filter((j) => j.projectId !== pid); return db.projects.length < n; },
+    async resetWorkingProjects() { for (const p of db.projects) if (p.status === 'working') Object.assign(p, { status: 'error', task: null, error: 'Se interrumpió por un reinicio del servidor. Vuelve a intentarlo.' }); },
+
+    async queueFlowJobs(ws, projectId, items) {
+      const scenes = new Set(items.map((i) => i.scene));
+      for (const j of db.jobs) if (j.projectId === projectId && scenes.has(j.scene) && ['pending', 'claimed'].includes(j.status)) j.status = 'canceled';
+      for (const it of items) db.jobs.push({ id: id(), workspaceId: ws, projectId, scene: it.scene, prompt: it.prompt, status: 'pending', attempts: 0, error: null, claimedAt: null, createdAt: now(), updatedAt: now() });
+    },
+    async cancelFlowJobs(ws, projectId) { for (const j of db.jobs) if (j.workspaceId === ws && j.projectId === projectId && ['pending', 'claimed'].includes(j.status)) j.status = 'canceled'; },
+    async claimFlowJob(ws, { staleMs = 10 * 60 * 1000 } = {}) {
+      const j = db.jobs.filter((x) => x.workspaceId === ws && (x.status === 'pending' || (x.status === 'claimed' && Date.now() - Date.parse(x.claimedAt) > staleMs))).sort((a, b) => a.id - b.id)[0];
+      if (!j) return null;
+      Object.assign(j, { status: 'claimed', claimedAt: now(), attempts: j.attempts + 1, updatedAt: now() });
+      const { workspaceId, ...rest } = j; return clone(rest);
+    },
+    async getFlowJob(ws, jid) { const j = db.jobs.find((x) => x.workspaceId === ws && x.id === jid); if (!j) return null; const { workspaceId, ...rest } = j; return clone(rest); },
+    async finishFlowJob(ws, jid, { status, error = null }) {
+      const j = db.jobs.find((x) => x.workspaceId === ws && x.id === jid);
+      if (!j) return null;
+      Object.assign(j, { status, error, updatedAt: now() });
+      const { workspaceId, ...rest } = j; return clone(rest);
+    },
+    async releaseFlowJob(ws, jid) { const j = db.jobs.find((x) => x.workspaceId === ws && x.id === jid && x.status === 'claimed'); if (j) j.status = 'pending'; },
+    async listFlowJobs(ws, projectId) { return db.jobs.filter((j) => j.workspaceId === ws && j.projectId === projectId && j.status !== 'canceled').map(({ workspaceId, ...r }) => clone(r)); },
+
+    async createExtensionToken(ws, { userId, tokenHash, label }) { db.extTokens.push({ id: id(), workspaceId: ws, userId, tokenHash, label, lastSeen: null, createdAt: now(), revokedAt: null }); },
+    async findExtensionToken(tokenHash) {
+      const t = db.extTokens.find((x) => x.tokenHash === tokenHash && !x.revokedAt);
+      if (!t) return null;
+      t.lastSeen = now();
+      return { id: t.id, workspaceId: t.workspaceId, userId: t.userId, label: t.label };
+    },
+    async listExtensionTokens(ws) { return db.extTokens.filter((t) => t.workspaceId === ws && !t.revokedAt).map((t) => ({ id: t.id, label: t.label, lastSeen: t.lastSeen, createdAt: t.createdAt })).reverse(); },
+    async revokeExtensionToken(ws, tid) { const t = db.extTokens.find((x) => x.workspaceId === ws && x.id === tid && !x.revokedAt); if (!t) return false; t.revokedAt = now(); return true; },
     async health() { return true; },
     async countUsers() { return db.users.length; },
 

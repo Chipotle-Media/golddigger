@@ -7,8 +7,10 @@
   const content = $('#gd-content');
   const nav = $('nav');
 
-  const names = ['Resumen', 'Canales', 'Campañas', 'Producción', 'Calendario', 'Resultados y costos', 'Conexiones', 'Usuarios'];
-  let page = 2, channel = 'all';
+  const names = ['Resumen', 'Canales', 'Campañas', 'Producción', 'Calendario', 'Resultados y costos', 'Conexiones', 'Usuarios', 'Estudio'];
+  // Orden del menú: el Estudio reemplaza a Campañas y Producción (siguen en el código, pero ocultas).
+  const NAV = [8, 1, 0, 4, 5, 6, 7];
+  let page = 8, channel = 'all';
 
   // Estado compartido con el editor de flujo (flow-editor.js).
   const gd = (window.gd = { api, catalog: null, me: null, channels: [], campaigns: [], ready: false });
@@ -75,6 +77,9 @@
         return `<article class="gd-card" data-campaign="${c.id}"><div class="gd-cardtop"><div class="gd-mini">${esc(ch.mark)}</div>${statusBadge(c)}</div><h3>${esc(c.name)}</h3><p>${esc(ch.name)}</p><div class="gd-details"><div><span>Formato</span><b>${esc(c.format)}</b></div><div><span>Frecuencia</span><b>${esc(c.days)}, ${esc(c.time)}</b></div><div><span>Publicados</span><b>${metric(c, 'videos')} videos</b></div><div><span>Flujo</span><b>${c.workflowVersion ? 'Versión ' + c.workflowVersion : 'Predeterminado'}</b></div></div><small>Presupuesto consumido · ${money(metric(c, 'cost'))} / ${money(c.budgetMonthly)}</small><div class="gd-meter"><b style="width:${pct}%"></b></div><div class="gd-flex" style="margin-top:16px">${button('Configurar', 'edit:' + c.id)}${button('Dirección visual', 'visual:' + c.id)}${button(c.autopilot?.enabled ? 'Piloto: encendido' : 'Piloto automático', 'autopilot:' + c.id)}${button(c.status === 'paused' ? 'Reanudar' : 'Pausar', 'toggle:' + c.id)}</div>${c.visual?.type ? `<small class="gd-visualtag">${esc(c.visual.type)}${c.visual.character?.name ? ' · ' + esc(c.visual.character.name) : ''}${c.visual.refs?.length ? ` · ${c.visual.refs.length} ref.` : ''}</small>` : ''}</article>`;
       }).join('')}</div>` : empty(channel === 'all' ? 'Todavía no tienes campañas.' : 'Este canal no tiene campañas.', action('+ Nueva campaña', 'new'))) +
       (gd.campaigns.length ? `<section class="gd-panel gd-section"><div class="gd-panelhead"><h2>Reglas de producción</h2>${badge('Piloto automático')}</div><p>Cargando editor de flujo…</p></section>` : '') + note;
+  }
+  function studio() {
+    return gd.pages?.studio ? gd.pages.studio() : heading('Estudio', 'Cargando…');
   }
   function production() {
     return gd.pages?.production ? gd.pages.production() : heading('Producción', 'Cargando…');
@@ -255,17 +260,17 @@
     $('.gd-demo').textContent = ytCount ? `YouTube conectado · ${ytCount} ${ytCount === 1 ? 'canal' : 'canales'}` : 'Métricas simuladas · YouTube aún sin conectar';
     $('#gd-ws-name').textContent = gd.me.workspace.name;
     $('#gd-ws-mark').textContent = initials(gd.me.workspace.name).slice(0, 1);
-    $('#gd-ws-count').textContent = `${gd.channels.length} canales · ${gd.campaigns.length} campañas`;
+    $('#gd-ws-count').textContent = `${gd.channels.length} ${gd.channels.length === 1 ? 'canal' : 'canales'}`;
     $('#gd-user-button').textContent = initials(gd.me.user.name);
     $('#gd-user-button').setAttribute('aria-label', 'Cuenta de ' + gd.me.user.name);
     $('#gd-user-name').textContent = gd.me.user.name;
     $('#gd-user-email').textContent = gd.me.user.email;
   }
   function render() {
-    nav.innerHTML = names.map((n, i) => `<button type="button" class="${page === i ? 'active' : ''}" data-page="${i}" ${page === i ? 'aria-current="page"' : ''}>${n}</button>`).join('');
+    nav.innerHTML = NAV.map((i) => `<button type="button" class="${page === i ? 'active' : ''}" data-page="${i}" ${page === i ? 'aria-current="page"' : ''}>${names[i]}</button>`).join('');
     $('#gd-crumb').textContent = gd.me.workspace.name + ' / ' + names[page];
-    $('#gd-channel').closest('label').hidden = page === 7 || page === 6;
-    content.innerHTML = [overview, channels, campaignView, production, calendar, results, connections, usersView][page]();
+    $('#gd-channel').closest('label').hidden = page === 7 || page === 6 || page === 8;
+    content.innerHTML = [overview, channels, campaignView, production, calendar, results, connections, usersView, studio][page]();
   }
   gd.render = () => { renderChrome(); render(); };
   function go(p) {
@@ -604,7 +609,7 @@
     gd.channels = channels;
     gd.campaigns = campaigns;
     const saved = prefs?.get() || {};
-    if (Number.isInteger(saved.page) && saved.page >= 0 && saved.page < names.length) page = saved.page;
+    if (Number.isInteger(saved.page) && NAV.includes(saved.page)) page = saved.page;
     if (typeof saved.channel === 'string') channel = saved.channel;
     if (await gd.handleOAuthReturn?.()) page = 6; else await gd.loadIntegrations?.();
     gd.ready = true;

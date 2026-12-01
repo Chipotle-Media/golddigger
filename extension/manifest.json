@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Golddigger · Flow",
+  "version": "1.0.0",
+  "description": "Genera en Google Flow las imágenes de tus videos de Golddigger, con tu sesión y tus puntos de Flow.",
+  "action": { "default_popup": "popup.html", "default_title": "Golddigger · Flow", "default_icon": { "128": "icon128.png" } },
+  "icons": { "128": "icon128.png" },
+  "background": { "service_worker": "background.js", "type": "module" },
+  "permissions": ["storage", "alarms", "tabs", "scripting", "debugger"],
+  "host_permissions": ["https://flow.google.com/*", "https://golddigger.click/*"]
+}

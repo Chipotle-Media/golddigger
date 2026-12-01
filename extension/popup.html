@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><link rel="stylesheet" href="popup.css"><title>Golddigger · Flow</title></head>
+<body>
+  <header><b>Golddigger</b> <span>· Flow</span></header>
+  <section id="setup">
+    <label>Servidor<input id="server" placeholder="https://golddigger.click"></label>
+    <label>Llave de la extensión<input id="token" placeholder="gdx_…" autocomplete="off"></label>
+    <button id="save">Guardar y probar</button>
+    <p id="msg" class="muted"></p>
+  </section>
+  <section>
+    <div class="row"><span id="dot" class="dot"></span><span id="status" class="muted">En pausa</span></div>
+    <div class="row"><button id="toggle" class="red">Empezar</button><span id="counts" class="muted"></span></div>
+    <p class="muted small">Deja abierta una pestaña de Google Flow con tu sesión (puede estar en otra ventana). Mientras trabaja, Chrome muestra el aviso «Golddigger · Flow está depurando este navegador»: es normal.</p>
+  </section>
+  <ol id="log"></ol>
+  <script src="popup.js" type="module"></script>
+</body>
+</html>

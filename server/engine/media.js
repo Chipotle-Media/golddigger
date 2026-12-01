@@ -40,7 +40,7 @@ export async function hasAudio(file) {
   return out.trim().length > 0;
 }
 
-const dims = (resolution) => (resolution === '720p' ? [1280, 720] : [1920, 1080]);
+const dims = (resolution) => (resolution === '720p' ? [1280, 720] : resolution === '1080x1920' ? [1080, 1920] : [1920, 1080]);
 
 /** Escena: ajusta el clip a la duración exacta (recorta o congela el último cuadro), sin audio. Sin clip, fondo liso. */
 export async function sceneSegment({ clip, seconds, out, resolution, clipSeconds }) {
@@ -54,12 +54,20 @@ export async function sceneSegment({ clip, seconds, out, resolution, clipSeconds
 }
 
 /** Imagen fija → clip con acercamiento lento (efecto Ken Burns). */
-export async function imageToClip({ image, seconds, out, resolution }) {
+export async function imageToClip({ image, seconds, out, resolution, variant = 0 }) {
   const [w, h] = dims(resolution);
-  const frames = Math.ceil(seconds * 30);
+  const frames = Math.max(2, Math.ceil(seconds * 30));
+  const D = frames - 1;
+  // Movimiento suave tipo «Ken Burns», alternando acercar, alejar y paneos para que no se vea repetido.
+  const moves = [
+    `z='min(1+0.15*on/${D},1.15)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'`,
+    `z='max(1.15-0.15*on/${D},1)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'`,
+    `z='1.12':x='(iw-iw/zoom)*on/${D}':y='ih/2-(ih/zoom/2)'`,
+    `z='1.12':x='(iw-iw/zoom)*(1-on/${D})':y='ih/2-(ih/zoom/2)'`
+  ];
   await ffmpeg(['-loop', '1', '-i', image, '-t', seconds.toFixed(3),
-    '-vf', `scale=${w * 2}:${h * 2}:force_original_aspect_ratio=increase,crop=${w * 2}:${h * 2},zoompan=z='min(zoom+0.0008,1.15)':d=${frames}:s=${w}x${h}:fps=30,format=yuv420p`,
-    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', out]);
+    '-vf', `scale=${w * 2}:${h * 2}:force_original_aspect_ratio=increase,crop=${w * 2}:${h * 2},zoompan=${moves[variant % moves.length]}:d=${frames}:s=${w}x${h}:fps=30,format=yuv420p`,
+    '-frames:v', String(frames), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', out]);
 }
 
 /** Une segmentos y pistas: narración por escena (rellenada a su duración) + música de fondo con salida suave. */

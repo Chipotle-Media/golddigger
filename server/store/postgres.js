@@ -4,6 +4,16 @@ import { ConflictError, NotFoundError } from './errors.js';
 
 const MIGRATIONS_DIR = new URL('../migrations/', import.meta.url);
 
+const toProject = (r) => ({
+  id: Number(r.id), channelId: r.channel_id ? Number(r.channel_id) : null, title: r.title, data: r.data || {}, status: r.status, task: r.task, error: r.error,
+  costTotal: Number(r.cost_total), createdBy: r.created_by ? Number(r.created_by) : null, createdByName: r.created_by_name || null,
+  createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString()
+});
+const toJob = (r) => ({
+  id: Number(r.id), projectId: Number(r.project_id), scene: r.scene, prompt: r.prompt, status: r.status, attempts: r.attempts, error: r.error,
+  claimedAt: r.claimed_at?.toISOString() || null, createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString()
+});
+
 const CAMPAIGN_COLUMNS = {
   channelId: 'channel_id', name: 'name', niche: 'niche', references: '"references"', format: 'format', days: 'days', time: 'time',
   budgetMonthly: 'budget_monthly', maxPerPiece: 'max_per_piece', scriptTool: 'script_tool', clipsTool: 'clips_tool',
@@ -120,6 +130,74 @@ export async function createPostgresStore(connectionString) {
       });
     },
     async close() { await pool.end(); },
+
+    // ── Estudio ──
+    async createProject(ws, { channelId = null, title = '', data = {}, createdBy = null }) {
+      const r = await q('INSERT INTO studio_projects (workspace_id, channel_id, title, data, created_by) VALUES ($1,$2,$3,$4,$5) RETURNING id', [ws, channelId, title, data, createdBy]);
+      return this.getProject(ws, Number(r.rows[0].id));
+    },
+    async listProjects(ws, { limit = 100 } = {}) {
+      return (await q(`SELECT p.*, u.name AS created_by_name FROM studio_projects p LEFT JOIN users u ON u.id = p.created_by
+                       WHERE p.workspace_id = $1 ORDER BY p.updated_at DESC LIMIT $2`, [ws, limit])).rows.map(toProject);
+    },
+    async getProject(ws, id) {
+      const r = (await q(`SELECT p.*, u.name AS created_by_name FROM studio_projects p LEFT JOIN users u ON u.id = p.created_by
+                          WHERE p.workspace_id = $1 AND p.id = $2`, [ws, id])).rows[0];
+      return r ? toProject(r) : null;
+    },
+    async updateProject(ws, id, patch) {
+      const cols = { channelId: 'channel_id', title: 'title', data: 'data', status: 'status', task: 'task', error: 'error' };
+      const keys = Object.keys(cols).filter((k) => patch[k] !== undefined);
+      const sets = keys.map((k, i) => `${cols[k]} = $${i + 3}`);
+      const vals = keys.map((k) => patch[k]);
+      if (patch.costDelta) { sets.push(`cost_total = cost_total + $${keys.length + 3}`); vals.push(patch.costDelta); }
+      if (!sets.length) return this.getProject(ws, id);
+      await q(`UPDATE studio_projects SET ${sets.join(', ')}, updated_at = now() WHERE workspace_id = $1 AND id = $2`, [ws, id, ...vals]);
+      return this.getProject(ws, id);
+    },
+    async deleteProject(ws, id) { return (await q('DELETE FROM studio_projects WHERE workspace_id = $1 AND id = $2', [ws, id])).rowCount > 0; },
+    async resetWorkingProjects() {
+      await q(`UPDATE studio_projects SET status = 'error', error = 'Se interrumpió por un reinicio del servidor. Vuelve a intentarlo.', task = NULL WHERE status = 'working'`);
+    },
+
+    async queueFlowJobs(ws, projectId, items) {
+      await tx(async (c) => {
+        await c.query(`UPDATE flow_jobs SET status = 'canceled', updated_at = now() WHERE project_id = $1 AND status IN ('pending', 'claimed') AND scene = ANY($2)`, [projectId, items.map((i) => i.scene)]);
+        for (const it of items) await c.query('INSERT INTO flow_jobs (workspace_id, project_id, scene, prompt) VALUES ($1,$2,$3,$4)', [ws, projectId, it.scene, it.prompt]);
+      });
+    },
+    async cancelFlowJobs(ws, projectId) {
+      await q(`UPDATE flow_jobs SET status = 'canceled', updated_at = now() WHERE workspace_id = $1 AND project_id = $2 AND status IN ('pending', 'claimed')`, [ws, projectId]);
+    },
+    async claimFlowJob(ws, { staleMs = 10 * 60 * 1000 } = {}) {
+      const r = (await q(`UPDATE flow_jobs SET status = 'claimed', claimed_at = now(), attempts = attempts + 1, updated_at = now()
+                          WHERE id = (SELECT id FROM flow_jobs WHERE workspace_id = $1 AND (status = 'pending' OR (status = 'claimed' AND claimed_at < now() - ($2 || ' milliseconds')::interval))
+                                      ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
+                          RETURNING *`, [ws, String(staleMs)])).rows[0];
+      return r ? toJob(r) : null;
+    },
+    async getFlowJob(ws, id) { const r = (await q('SELECT * FROM flow_jobs WHERE workspace_id = $1 AND id = $2', [ws, id])).rows[0]; return r ? toJob(r) : null; },
+    async finishFlowJob(ws, id, { status, error = null }) {
+      const r = (await q('UPDATE flow_jobs SET status = $3, error = $4, updated_at = now() WHERE workspace_id = $1 AND id = $2 RETURNING *', [ws, id, status, error])).rows[0];
+      return r ? toJob(r) : null;
+    },
+    async releaseFlowJob(ws, id) { await q(`UPDATE flow_jobs SET status = 'pending', updated_at = now() WHERE workspace_id = $1 AND id = $2 AND status = 'claimed'`, [ws, id]); },
+    async listFlowJobs(ws, projectId) {
+      return (await q(`SELECT * FROM flow_jobs WHERE workspace_id = $1 AND project_id = $2 AND status <> 'canceled' ORDER BY id`, [ws, projectId])).rows.map(toJob);
+    },
+
+    async createExtensionToken(ws, { userId, tokenHash, label }) {
+      await q('INSERT INTO extension_tokens (workspace_id, user_id, token_hash, label) VALUES ($1,$2,$3,$4)', [ws, userId, tokenHash, label]);
+    },
+    async findExtensionToken(tokenHash) {
+      const r = (await q('UPDATE extension_tokens SET last_seen = now() WHERE token_hash = $1 AND revoked_at IS NULL RETURNING id, workspace_id, user_id, label', [tokenHash])).rows[0];
+      return r ? { id: Number(r.id), workspaceId: Number(r.workspace_id), userId: r.user_id ? Number(r.user_id) : null, label: r.label } : null;
+    },
+    async listExtensionTokens(ws) {
+      return (await q('SELECT id, label, last_seen, created_at FROM extension_tokens WHERE workspace_id = $1 AND revoked_at IS NULL ORDER BY id DESC', [ws])).rows
+        .map((r) => ({ id: Number(r.id), label: r.label, lastSeen: r.last_seen?.toISOString() || null, createdAt: r.created_at.toISOString() }));
+    },
+    async revokeExtensionToken(ws, id) { return (await q('UPDATE extension_tokens SET revoked_at = now() WHERE workspace_id = $1 AND id = $2 AND revoked_at IS NULL', [ws, id])).rowCount > 0; },
     async health() { await q('SELECT 1'); return true; },
     async countUsers() { return Number((await q('SELECT count(*) FROM users')).rows[0].count); },
 

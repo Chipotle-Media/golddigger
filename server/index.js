@@ -41,7 +41,7 @@ export function createServer(options = {}) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Frame-Options', 'DENY');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://yt3.ggpht.com https://yt3.googleusercontent.com https://*.ytimg.com; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://yt3.ggpht.com https://yt3.googleusercontent.com https://*.ytimg.com; media-src 'self' https://storage.googleapis.com https://*.elevenlabs.io; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
     function json(status, data) {
       if (res.headersSent) return;
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -152,6 +152,7 @@ async function main() {
     dir = dataDir();
     engine = createEngine({ store, vault, dataDir: dir });
     engine.resume().catch((e) => console.error('No se pudo retomar la producción:', e.message));
+    await store.resetWorkingProjects?.().catch(() => {});
   }
   const server = createServer({ store, auth, version, vault, engine, dataDir: dir, ffmpeg: ffmpegOk, publicUrl: process.env.GD_PUBLIC_URL || null, secureCookies: process.env.NODE_ENV === 'production' });
 

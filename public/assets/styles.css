@@ -108,3 +108,54 @@ body{margin:0;background:#080808;padding:20px;font-family:Arial,Helvetica,sans-s
 .gd-list a { color: inherit; text-decoration: underline; }
 
 [hidden] { display: none !important; }
+
+/* ── Estudio ── */
+#golddigger .st-grid { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+#golddigger .st-card { cursor: pointer; padding: 0; overflow: hidden; }
+#golddigger .st-card:hover { border-color: #555; }
+#golddigger .st-card h3, #golddigger .st-card p, #golddigger .st-card small { padding: 0 14px; }
+#golddigger .st-card h3 { margin-top: 12px; } #golddigger .st-card small { padding-bottom: 14px; margin-top: 6px; }
+#golddigger .st-cardthumb { aspect-ratio: 16/9; background: #222; display: flex; align-items: center; justify-content: center; color: #555; font-size: 26px; overflow: hidden; }
+#golddigger .st-cardthumb img { width: 100%; height: 100%; object-fit: cover; }
+#golddigger .st-top { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+#golddigger .st-title { flex: 1; min-width: 200px; font-size: 18px; font-weight: 600; background: transparent; border: 1px solid transparent; padding: 6px 8px; }
+#golddigger .st-title:hover, #golddigger .st-title:focus { border-color: #3b3b3b; background: #202020; }
+#golddigger .st-inline { display: flex; align-items: center; gap: 6px; } #golddigger .st-inline select { width: auto; }
+#golddigger .st-cost { margin: 0; }
+#golddigger .st-banner { display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-radius: 9px; background: #252525; border: 1px solid #3b3b3b; margin-bottom: 14px; font-size: 12px; }
+#golddigger .st-banner.err { border-color: #6b2232; background: #2a1519; color: #ffb3c1; }
+#golddigger .st-spin { width: 12px; height: 12px; border: 2px solid #555; border-top-color: var(--gd-red); border-radius: 50%; animation: stspin .8s linear infinite; }
+@keyframes stspin { to { transform: rotate(360deg); } }
+#golddigger .st-layout { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 14px; align-items: start; }
+#golddigger .st-steps { display: grid; gap: 4px; position: sticky; top: 10px; }
+#golddigger .st-step { display: flex; align-items: center; gap: 9px; background: transparent; border: 0; color: #bbb; padding: 9px 10px; border-radius: 8px; text-align: left; font-size: 12px; }
+#golddigger .st-step span { width: 22px; height: 22px; border-radius: 50%; border: 1px solid #444; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; flex-shrink: 0; }
+#golddigger .st-step.done span { background: #193a2b; border-color: #193a2b; color: #8bdeb2; }
+#golddigger .st-step.active { background: #292929; color: #fff; } #golddigger .st-step.active span { border-color: var(--gd-red); color: #fff; }
+#golddigger .st-panel textarea { font-family: inherit; line-height: 1.5; }
+#golddigger .st-row { margin-bottom: 16px; }
+#golddigger .st-prompts { display: grid; gap: 10px; }
+#golddigger .st-prompt { display: grid; grid-template-columns: 28px 1fr; gap: 10px; padding: 10px; background: #202020; border-radius: 9px; }
+#golddigger .st-prompt b { color: var(--gd-red); } #golddigger .st-prompt p { color: #ddd; margin-bottom: 6px; }
+#golddigger .st-flow { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 16px; align-items: start; }
+#golddigger .st-flowside { display: grid; gap: 12px; position: sticky; top: 10px; }
+#golddigger .st-box { background: #202020; border: 1px solid #333; border-radius: 12px; padding: 12px; display: grid; gap: 9px; }
+#golddigger .st-char { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 9px; }
+#golddigger .st-upl { display: inline-flex; justify-content: center; cursor: pointer; }
+#golddigger .st-go { padding: 13px; font-size: 13px; }
+#golddigger .st-go:disabled, #golddigger .gd-action:disabled { opacity: .5; cursor: not-allowed; }
+#golddigger .st-extstate { display: flex; gap: 7px; align-items: center; font-size: 11px; color: #aaa; }
+#golddigger .st-extstate .dot { width: 8px; height: 8px; border-radius: 50%; background: #777; } #golddigger .st-extstate.ok .dot { background: var(--gd-green); }
+#golddigger .st-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+#golddigger .st-tile { margin: 0; background: #1f1f1f; border: 1px solid #333; border-radius: 11px; overflow: hidden; display: grid; }
+#golddigger .st-tile img, #golddigger .st-ph { width: 100%; aspect-ratio: 16/9; object-fit: cover; background: #262626; }
+#golddigger .st-ph { display: flex; align-items: center; justify-content: center; color: #777; font-size: 11px; padding: 10px; text-align: center; }
+#golddigger .st-tile figcaption { font-size: 11px; color: #aaa; padding: 8px 10px 0; } #golddigger .st-tile figcaption b { color: var(--gd-red); margin-right: 4px; }
+#golddigger .st-tileacts { display: flex; gap: 6px; padding: 8px 10px 10px; }
+#golddigger .st-tilestate { padding: 0 10px 8px; }
+#golddigger .st-video { width: 100%; max-height: 520px; background: #000; border-radius: 10px; }
+#golddigger .st-howto { display: grid; gap: 10px; padding-left: 20px; margin: 0 0 16px; color: #ccc; font-size: 12px; }
+#golddigger .st-howto .gd-action { display: inline-block; text-decoration: none; }
+#golddigger .st-token { word-break: break-all; user-select: all; font-size: 13px; color: #fff; }
+#golddigger audio { width: 100%; max-width: 420px; }
+@media (max-width: 900px) { #golddigger .st-layout, #golddigger .st-flow { grid-template-columns: 1fr; } #golddigger .st-steps { grid-auto-flow: column; overflow-x: auto; position: static; } }

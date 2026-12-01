@@ -6,6 +6,8 @@ import { registerConnectionRoutes } from './connections.js';
 import { registerProductionRoutes } from './production-routes.js';
 import { registerVisualRoutes } from './visual-routes.js';
 import { registerAutopilotRoutes } from './autopilot-routes.js';
+import { registerStudioRoutes } from './studio-routes.js';
+import { registerExtensionRoutes } from './extension-routes.js';
 import { productionStarter } from './production-routes.js';
 
 const MAX_BODY = 256 * 1024;
@@ -57,10 +59,10 @@ const intId = (s) => {
  */
 export function createApi({ store, secureCookies = false, limiter = new LoginLimiter(), vault = null, fetchImpl = fetch, publicUrl = null, engine = null, dataDir = null }) {
   const routes = [];
-  const route = (method, pattern, handler, { auth = true } = {}) => {
+  const route = (method, pattern, handler, { auth = true, anyOrigin = false } = {}) => {
     const keys = [];
     const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '$');
-    routes.push({ method, re, keys, handler, auth });
+    routes.push({ method, re, keys, handler, auth, anyOrigin });
   };
 
   async function currentSession(req) {
@@ -74,6 +76,10 @@ export function createApi({ store, secureCookies = false, limiter = new LoginLim
   if (store && engine) registerProductionRoutes(route, { store, engine, HttpError, readJson });
   const starter = store && engine ? productionStarter({ store, engine, HttpError }) : null;
   if (starter) registerAutopilotRoutes(route, { store, vault, fetchImpl, starter, HttpError, readJson });
+  if (store && dataDir) {
+    const studio = registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, HttpError, readJson });
+    registerExtensionRoutes(route, { store, dataDir, studio, HttpError, readJson, publicUrl });
+  }
   if (store && dataDir) registerVisualRoutes(route, { store, dataDir, HttpError, readJson });
 
   // ── Autenticación ─────────────────────────────────────────────────────────
@@ -228,7 +234,8 @@ export function createApi({ store, secureCookies = false, limiter = new LoginLim
       if (!candidates.length) return json(404, { error: 'not_found', message: 'Ruta no encontrada.' });
       const r = candidates.find((x) => x.method === req.method);
       if (!r) { res.setHeader('Allow', candidates.map((x) => x.method).join(', ')); return json(405, { error: 'method_not_allowed' }); }
-      if (req.method !== 'GET' && !sameOrigin(req)) return json(403, { error: 'forbidden', message: 'Origen no permitido.' });
+      // Las rutas de la extensión usan llave propia (sin cookies), así que pueden venir de chrome-extension://.
+      if (req.method !== 'GET' && !r.anyOrigin && !sameOrigin(req)) return json(403, { error: 'forbidden', message: 'Origen no permitido.' });
       const m = pathname.match(r.re);
       const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
       let session = null;
