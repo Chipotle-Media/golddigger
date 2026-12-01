@@ -257,7 +257,8 @@ function typePrompt(text) {
 function tileSources() { return [...document.querySelectorAll('flow-image-tile img')].map((i) => i.src); }
 function newResult(before) {
   const seen = new Set(before);
-  const fresh = [...document.querySelectorAll('flow-image-tile img')].find((i) => !seen.has(i.src) && i.naturalWidth > 400 && !/ingrediente|usuario|user/i.test(i.alt || ''));
+  // Imagen nueva = una que no estaba antes de pulsar «Iniciar» y del tamaño de una generación (Flow da 1376×768 o más).
+  const fresh = [...document.querySelectorAll('flow-image-tile img')].find((i) => !seen.has(i.src) && i.complete && Math.max(i.naturalWidth, i.naturalHeight) >= 700);
   if (fresh) return { src: fresh.src };
   const busy = /\d{1,3}\s?%/.test([...document.querySelectorAll('flow-grid-tile-container')].slice(0, 6).map((t) => t.innerText).join(' '));
   const err = [...document.querySelectorAll('flow-grid-tile-container, [role=alert], .mat-mdc-snack-bar-label')].slice(0, 8).map((t) => t.innerText || '').find((t) => /no se pudo|error|infring|política|policy|couldn.t|failed|inténtalo/i.test(t));
@@ -339,6 +340,7 @@ async function runJob(job) {
     tabId = tab.id;
     // Flow no responde a clics en pestañas ocultas: se pone al frente dentro de su ventana (conviene tenerla en una ventana aparte).
     if (!tab.active) { await chrome.tabs.update(tabId, { active: true }); await sleep(1200); }
+    await pressEscape(tabId); // cierra menús o ventanas que hayan quedado abiertos
     await log(`Pestaña de Flow lista (${tab.url.slice(0, 60)})`);
     await ensureSettings(tabId, job.aspect);
     await log('Ajustes: Imagen · ' + job.aspect + ' · x1');
