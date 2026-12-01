@@ -28,7 +28,7 @@ const STYLE_EN = {
 const IMG_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
 const sniff = (b) => (b[0] === 0x89 && b[1] === 0x50 ? 'image/png' : b[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg'
   : b.slice(0, 4).toString() === 'RIFF' && b.slice(8, 12).toString() === 'WEBP' ? 'image/webp' : null);
-const FILES = /^(character\.(png|jpg|webp)|style\.(png|jpg|webp)|images\/scene_\d{2}\.(png|jpg|webp)|voice\.mp3|video\.mp4|thumb\.jpg|captions\.srt)$/;
+const FILES = /^(character\.(png|jpg|webp)|style\.(png|jpg|webp)|images\/scene_\d{2}\.(png|jpg|webp)|voice\.mp3|video\.mp4|thumb\.jpg|captions\.srt|clips\/clip_\d{1,2}\.(mp4|jpg))$/;
 const pad = (n) => String(n).padStart(2, '0');
 
 export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, HttpError, readJson, log = console }) {
@@ -503,7 +503,58 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
       await writeFile(fileOf(p.id, 'captions.srt'), M.buildSrt(d.scenes.map((s) => ({ narration: s.text, seconds: s.seconds || 4 }))));
       await rm(work, { recursive: true, force: true });
       const secs = await M.duration(fileOf(p.id, 'video.mp4'));
-      await patchData(ws, p.id, (x) => { x.video = { file: 'video.mp4', thumb: 'thumb.jpg', captions: 'captions.srt', seconds: Math.round(secs * 10) / 10, v: Date.now() }; return x; });
+      await patchData(ws, p.id, (x) => { x.video = { file: 'video.mp4', thumb: 'thumb.jpg', captions: 'captions.srt', seconds: Math.round(secs * 10) / 10, v: Date.now() }; delete x.clips; return x; });
+    });
+  });
+
+  // ── 6b. Clips verticales (Shorts) con los mejores momentos del video ────────
+  /** Inicio y duración de cada escena dentro de video.mp4 (igual que al montarlo). */
+  const sceneTimes = (scenes) => { let t = 0; return scenes.map((s) => { const sec = Math.max(1, s.seconds || 4); const r = { n: s.n, text: s.text, start: t, seconds: sec }; t += sec; return r; }); };
+  /** Ajusta un tramo de escenas a 15–60 s (lo ideal para Shorts). */
+  function fitClip(times, from, to) {
+    from = Math.max(1, Math.min(from, times.length)); to = Math.max(from, Math.min(to, times.length));
+    const len = () => times[to - 1].start + times[to - 1].seconds - times[from - 1].start;
+    while (len() > 60 && to > from) to--;
+    while (len() < 15 && to < times.length) to++;
+    while (len() < 15 && from > 1) from--;
+    return { from, to, start: times[from - 1].start, end: times[to - 1].start + times[to - 1].seconds };
+  }
+  route('POST', '/api/studio/projects/:id/clips', async ({ req, params, session }) => {
+    const ws = session.workspace.id;
+    const p = await projectOf(ws, params.id);
+    if (!p.data?.video?.file) throw new HttpError(400, 'Primero arma el video (paso 6).');
+    const b = await readJson(req).catch(() => ({}));
+    const want = [1, 2, 3].includes(Number(b.count)) ? Number(b.count) : 0; // 0 = que la IA decida
+    return task(ws, p, 'Creando clips verticales', async () => {
+      const d = (await store.getProject(ws, p.id)).data;
+      const times = sceneTimes(d.scenes || []);
+      const total = times.length ? times.at(-1).start + times.at(-1).seconds : 0;
+      if (total < 8) throw new Error('El video es muy corto para sacar clips.');
+      const r = await claude(ws, p.id, {
+        maxTokens: 3000,
+        system: 'Eres editor de YouTube Shorts y TikTok en español. Eliges los momentos de un video largo que funcionan solos como clip vertical: empiezan con un gancho fuerte, se entienden sin el resto del video y terminan en un punto natural o con intriga.',
+        prompt: `Título del video: ${d.script?.title || p.title}\nEscenas (número · segundos · narración):\n${times.map((t) => `${t.n} · ${t.start.toFixed(1)}–${(t.start + t.seconds).toFixed(1)} s · ${t.text}`).join('\n')}\n\n` +
+          `Elige ${want ? `exactamente ${want}` : 'de 1 a 3 (solo los que valgan la pena; mejor pocos y buenos)'} clips. Cada clip es un tramo de escenas SEGUIDAS de 20 a 60 segundos; que la primera escena del tramo enganche desde la primera frase (un dato sorprendente, una pregunta o una promesa). No repitas tramos.\n` +
+          'Para cada uno: "from" y "to" (números de escena), "hook": texto en pantalla de 3 a 8 palabras en español que provoque quedarse (sin emojis), "title": título para Shorts de máximo 70 caracteres, "why": por qué funciona (una frase).\n' +
+          'Devuelve: {"clips": [{"from": 1, "to": 4, "hook": "...", "title": "...", "why": "..."}]}'
+      });
+      let picks = (Array.isArray(r.clips) ? r.clips : []).map((c) => ({ ...fitClip(times, Number(c.from) || 1, Number(c.to) || Number(c.from) || 1), hook: String(c.hook || '').slice(0, 80), title: String(c.title || '').replace(/[<>]/g, '').slice(0, 90), why: String(c.why || '').slice(0, 200) }));
+      picks = picks.filter((c, i) => !picks.slice(0, i).some((o) => c.from <= o.to && o.from <= c.to)).slice(0, want || 3);
+      if (!picks.length) picks = [{ ...fitClip(times, 1, times.length), hook: d.script?.title || p.title, title: d.script?.title || p.title, why: 'El inicio del video.' }];
+      const dir = path.join(dirOf(p.id), 'clips');
+      await rm(dir, { recursive: true, force: true });
+      await mkdir(dir, { recursive: true });
+      const clips = [];
+      for (const [i, c] of picks.entries()) {
+        const n = i + 1;
+        const ass = path.join(dir, `clip_${n}.ass`);
+        await writeFile(ass, M.buildClipAss({ hook: c.hook, scenes: times.slice(c.from - 1, c.to).map((t) => ({ text: t.text, start: t.start - c.start, seconds: t.seconds })) }));
+        const res = await M.verticalClip({ input: fileOf(p.id, 'video.mp4'), start: c.start, end: c.end, out: path.join(dir, `clip_${n}.mp4`), ass });
+        await M.ffmpeg(['-ss', '1', '-i', path.join(dir, `clip_${n}.mp4`), '-frames:v', '1', '-q:v', '3', path.join(dir, `clip_${n}.jpg`)]).catch(() => {});
+        await rm(ass, { force: true });
+        clips.push({ n, from: c.from, to: c.to, seconds: Math.round((c.end - c.start) * 10) / 10, hook: c.hook, title: c.title, why: c.why, captions: res.captions, file: `clips/clip_${n}.mp4`, thumb: `clips/clip_${n}.jpg`, v: Date.now() });
+      }
+      await patchData(ws, p.id, (x) => { x.clips = clips; return x; });
     });
   });
 

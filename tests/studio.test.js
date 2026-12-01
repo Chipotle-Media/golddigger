@@ -66,6 +66,7 @@ for (const [label, makeStore] of stores) test(`estudio de punta a punta (${label
       if (/guionista/.test(sys)) { assert.match(msg, /Transcripción del video de referencia/); out = { title: 'Las 4 criaturas que nos ven como comida', text: guion, newFacts: ['Dato A', 'Dato B', 'Dato C'] }; }
       else if (/director de arte/.test(sys)) { const n = Number(/Fragmentos \((\d+)\)/.exec(msg)[1]); out = { character: { needed: true, name: 'Explorador', description: 'A short cheerful explorer with a safari hat and green vest' }, prompts: Array.from({ length: n }, (_, i) => (i === 1 ? `A polar bear on the ice, scene ${i + 1}` : `The main character in scene ${i + 1}, jungle, cinematic light`)) }; }
       else if (/estilos visuales/.test(sys)) { assert.ok(body.contents[0].parts[1].inlineData.data, 'la imagen de estilo va a Gemini'); out = { style: 'Moody watercolor illustration, muted teal and amber palette, soft paper texture' }; }
+      else if (/editor de YouTube Shorts/.test(sys)) { assert.match(msg, /Escenas \(número/); out = { clips: [{ from: 1, to: 2, hook: 'Te ven como comida', title: 'Animales que cazan humanos', why: 'Gancho directo.' }, { from: 2, to: 3, hook: 'Se repite', title: 'x', why: 'Se encima con el primero.' }] }; }
       else if (/especialista en YouTube/.test(sys)) out = { title: 'Las 4 criaturas <que nos cazan>', description: 'Descripción.', tags: ['animales'] };
       if (gem) return json(200, { candidates: [{ content: { parts: [{ text: JSON.stringify(out) }] } }], usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 600 } });
       return json(200, { content: [{ type: 'text', text: JSON.stringify(out) }], usage: { input_tokens: 1000, output_tokens: 600 } });
@@ -206,6 +207,19 @@ for (const [label, makeStore] of stores) test(`estudio de punta a punta (${label
   const d = await duration(mp4);
   assert.ok(Math.abs(d - v.project.data.voice.seconds) < 0.6, `duración ${d}`);
   assert.ok(await hasAudio(mp4));
+
+  // 6b. Clips verticales
+  await call('POST', `/api/studio/projects/${id}/clips`, {});
+  v = await idle(id);
+  assert.equal(v.project.status, 'idle', v.project.error);
+  const clips = v.project.data.clips;
+  assert.equal(clips.length, 1, 'el clip que se encima se descarta');
+  assert.equal(clips[0].hook, 'Te ven como comida');
+  const clipFile = path.join(tmp, 'studio', String(id), clips[0].file);
+  assert.ok(await hasAudio(clipFile));
+  const { execFileSync } = await import('node:child_process');
+  assert.equal(execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', clipFile]).toString().trim(), '1080,1920');
+  assert.equal((await fetch(`${base}/api/studio/projects/${id}/file?f=${encodeURIComponent(clips[0].file)}`, { headers: { Cookie: cookie } })).status, 200);
 
   // 7. YouTube
   await call('POST', `/api/studio/projects/${id}/publish`, noCredit ? { aiLabel: true } : {});

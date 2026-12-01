@@ -144,3 +144,57 @@ export function buildSrt(scenes) {
   }
   return out.join('\n');
 }
+
+// ── Clips verticales (Shorts) ──────────────────────────────────────────────────
+const assTime = (t) => {
+  const cs = Math.max(0, Math.round(t * 100));
+  return `${Math.floor(cs / 360000)}:${String(Math.floor((cs % 360000) / 6000)).padStart(2, '0')}:${String(Math.floor((cs % 6000) / 100)).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}`;
+};
+const assText = (s) => String(s || '').replace(/[{}\\]/g, '').replace(/\s+/g, ' ').trim();
+
+/**
+ * Subtítulos ASS para un clip vertical 1080×1920: el gancho arriba todo el clip y la narración abajo,
+ * en frases de ~4 palabras repartidas en el tiempo de cada escena. `scenes`: [{ text, start, seconds }] relativos al clip.
+ */
+export function buildClipAss({ hook, scenes }) {
+  const head = ['[Script Info]', 'ScriptType: v4.00+', 'PlayResX: 1080', 'PlayResY: 1920', 'WrapStyle: 0', '',
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    'Style: Hook,DejaVu Sans,74,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,1,0,0,0,100,100,0,0,3,6,0,8,70,70,250,1',
+    'Style: Sub,DejaVu Sans,66,&H0000F0FF,&H00FFFFFF,&H00000000,&H64000000,1,0,0,0,100,100,0,0,1,5,2,2,80,80,430,1',
+    '', '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text'];
+  const total = scenes.reduce((a, s) => Math.max(a, s.start + s.seconds), 0);
+  const lines = [];
+  if (hook) lines.push(`Dialogue: 1,${assTime(0)},${assTime(total)},Hook,,0,0,0,,${assText(hook).toUpperCase()}`);
+  for (const sc of scenes) {
+    const words = assText(sc.text).split(' ').filter(Boolean);
+    const chunks = [];
+    for (let i = 0; i < words.length; i += 4) chunks.push(words.slice(i, i + 4).join(' '));
+    const chars = chunks.reduce((a, c) => a + c.length, 0) || 1;
+    let t = sc.start;
+    for (const c of chunks) {
+      const d = sc.seconds * (c.length / chars);
+      lines.push(`Dialogue: 0,${assTime(t)},${assTime(t + d)},Sub,,0,0,0,,${c}`);
+      t += d;
+    }
+  }
+  return [...head, ...lines].join('\n') + '\n';
+}
+
+/** Recorta [start, end] del video horizontal y lo pasa a vertical 1080×1920: fondo desenfocado, video al centro y textos. */
+export async function verticalClip({ input, start, end, out, ass }) {
+  const dur = Math.max(1, end - start);
+  const base = '[0:v]split[a][b];[a]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,gblur=sigma=28,eq=brightness=-0.12[bg];[b]scale=1080:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2';
+  const esc = (p) => p.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+  const enc = ['-map', '[v]', '-map', '0:a?', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p', '-r', '30',
+    '-af', `afade=t=in:d=0.25,afade=t=out:st=${Math.max(0, dur - 0.6).toFixed(2)}:d=0.6`, '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', out];
+  const cut = ['-ss', start.toFixed(3), '-t', dur.toFixed(3), '-i', input];
+  try {
+    await ffmpeg([...cut, '-filter_complex', `${base}${ass ? `,ass='${esc(ass)}'` : ''}[v]`, ...enc]);
+    return { captions: Boolean(ass) };
+  } catch (err) {
+    if (!ass) throw err;
+    await ffmpeg([...cut, '-filter_complex', `${base}[v]`, ...enc]); // sin libass/fuentes en el servidor: sale sin textos
+    return { captions: false };
+  }
+}

@@ -189,7 +189,17 @@
       <div class="wide gd-flex"><button class="gd-action" type="button" data-act="st-render" ${busy() ? 'disabled' : ''}>${d.video ? 'Volver a generar el video' : 'Generar video'}</button></div>
       ${d.video ? `<div class="wide"><video class="st-video" controls preload="metadata" poster="${file('thumb.jpg', d.video.v)}" src="${file('video.mp4', d.video.v)}"></video>
         <div class="gd-flex" style="margin-top:10px"><a class="gd-button" href="${file('video.mp4', d.video.v, true)}">Descargar MP4</a><a class="gd-button" href="${file('captions.srt', d.video.v, true)}">Subtítulos .srt</a><button class="gd-button" type="button" data-act="st-step:7">Siguiente: YouTube →</button></div></div>` : ''}
-    </div>`;
+    </div>
+    ${d.video ? `<div class="st-clips">
+      <div class="gd-panelhead"><div><h3>Clips verticales (Shorts / Reels / TikTok)</h3><p>La IA elige los mejores momentos o ganchos del video y los pasa a 9:16 con el gancho arriba y subtítulos grandes.</p></div></div>
+      <div class="gd-flex"><label class="st-inline">Cuántos<select id="st-clipcount"><option value="0">Los que valgan la pena (1 a 3)</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select></label>
+        <button class="gd-action" type="button" data-act="st-clips" ${busy() ? 'disabled' : ''}>${d.clips?.length ? 'Volver a crear clips' : 'Crear clips'}</button></div>
+      ${cur.project.status === 'working' && cur.project.task === 'Creando clips verticales' ? '<p class="gd-note">Eligiendo los momentos y armando los clips… tarda unos segundos por clip.</p>' : ''}
+      ${d.clips?.length ? `<div class="st-cliplist">${d.clips.map((c) => `<figure class="st-clip">
+        <video controls preload="metadata" poster="${file(c.thumb, c.v)}" src="${file(c.file, c.v)}"></video>
+        <figcaption><b>${esc(c.hook)}</b><span>Escenas ${c.from}–${c.to} · ${Math.round(c.seconds)} s</span><span class="gd-note">${esc(c.title)}</span>${c.why ? `<span class="gd-note">${esc(c.why)}</span>` : ''}${c.captions ? '' : '<span class="gd-error">Salió sin textos (falta libass en el servidor).</span>'}
+          <a class="gd-button" href="${file(c.file, c.v, true)}">Descargar clip</a></figcaption></figure>`).join('')}</div>` : ''}
+    </div>` : ''}`;
 
   const s7 = (d) => { const ch = gd.channels.find((c) => c.id === cur.project.channelId); return `
     <div class="gd-panelhead"><div><h2>7 · Subir a YouTube</h2><p>Se sube en privado con título, descripción, etiquetas, miniatura y subtítulos. Lo haces público desde YouTube Studio.</p></div></div>
@@ -293,6 +303,7 @@
     else if (a === 'st-images') act(() => gd.api.post(`/api/studio/projects/${pid()}/images`, {}), cur.project.data.settings?.imageEngine === 'gemini' ? null : 'Enviado a la extensión de Flow.');
     else if (a === 'st-img') act(() => gd.api.post(`/api/studio/projects/${pid()}/images`, { scenes: [Number(arg)] }));
     else if (a === 'st-copy') copyPrompt(arg === 'char' ? 'char' : Number(arg));
+    else if (a === 'st-clips') act(() => gd.api.post(`/api/studio/projects/${pid()}/clips`, { count: Number(document.getElementById('st-clipcount')?.value || 0) }));
     else if (a === 'st-cancel') act(() => gd.api.post(`/api/studio/projects/${pid()}/cancel`, {}), 'Detenido.');
     else if (a === 'st-char-remove') act(() => gd.api.post(`/api/studio/projects/${pid()}/character`, { remove: true }));
     else if (a === 'st-style-remove') act(() => gd.api.post(`/api/studio/projects/${pid()}/style`, { remove: true }));
