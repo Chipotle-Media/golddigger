@@ -74,7 +74,7 @@ export function registerExtensionRoutes(route, { store, dataDir, studio, HttpErr
     if (!job) return { job: null };
     const p = await store.getProject(t.workspaceId, job.projectId);
     if (!p) { await store.finishFlowJob(t.workspaceId, job.id, { status: 'canceled' }); return { job: null }; }
-    return { job: { id: job.id, scene: job.scene, total: p.data?.scenes?.length || 0, prompt: job.prompt, aspect: p.data?.settings?.aspect || '16:9', hasCharacter: Boolean(p.data?.settings?.character), project: p.title, projectId: p.id, attempt: job.attempts } };
+    return { job: { id: job.id, scene: job.scene, total: p.data?.scenes?.length || 0, prompt: job.prompt, aspect: p.data?.settings?.aspect || '16:9', hasCharacter: Boolean(p.data?.settings?.character) && /main character/i.test(job.prompt), project: p.title, projectId: p.id, attempt: job.attempts } };
   }, ext);
 
   route('GET', '/api/extension/jobs/:id/character', async ({ req, params }) => {

@@ -99,8 +99,10 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
     return r.data;
   }
   const noteText = (ws, id, who) => patchData(ws, id, (d) => { d.textModel = who; return d; });
+  /** El personaje solo se adjunta en las escenas donde aparece («the main character»); así no se «disfraza» a otros sujetos. */
+  const usesCharacter = (d, sc) => Boolean(d.settings?.character) && /main character/i.test(sc?.prompt || '');
   const styleOf = (d) => (d.settings?.style === 'Personalizado' ? (d.settings?.customStyle || '') : STYLE_EN[d.settings?.style] || STYLE_EN['Caricatura 3D estilo Pixar']);
-  const fullPrompt = (d, sc) => [sc.prompt.toLowerCase().includes(styleOf(d).toLowerCase().slice(0, 18)) ? '' : styleOf(d), sc.prompt, d.settings?.character ? 'The main character must look exactly like the character in the reference image.' : '', `Aspect ratio ${d.settings?.aspect || '16:9'}. No text, no letters, no logos, no watermarks.`]
+  const fullPrompt = (d, sc) => [sc.prompt.toLowerCase().includes(styleOf(d).toLowerCase().slice(0, 18)) ? '' : styleOf(d), sc.prompt, usesCharacter(d, sc) ? 'The main character must look exactly like the character in the reference image.' : '', `Aspect ratio ${d.settings?.aspect || '16:9'}. No text, no letters, no logos, no watermarks.`]
     .filter(Boolean).join('. ').replace(/\.\./g, '.');
 
   // ── Proyectos ───────────────────────────────────────────────────────────────
@@ -265,7 +267,7 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
       const refs = d.settings?.character ? [{ kind: 'Personaje', mime: d.settings.character.mime, data: (await readFile(fileOf(p.id, d.settings.character.file))).toString('base64') }] : [];
       for (const n of targets) {
         const raw = fileOf(p.id, `images/scene_${pad(n)}.png`);
-        await C.geminiImage(f, gkey, { prompt: fullPrompt(d, d.scenes[n - 1]), out: raw, references: refs, aspectRatio: d.settings?.aspect || '16:9' });
+        await C.geminiImage(f, gkey, { prompt: fullPrompt(d, d.scenes[n - 1]), out: raw, references: usesCharacter(d, d.scenes[n - 1]) ? refs : [], aspectRatio: d.settings?.aspect || '16:9' });
         await store.updateProject(ws, p.id, { costDelta: PRICES.geminiImage });
         await saveSceneImage(ws, p.id, n, await readFile(raw), 'gemini');
       }
@@ -454,7 +456,7 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
     return { stream: true };
   });
 
-  return { saveSceneImage, fullPrompt, dirOf, fileOf, readdir };
+  return { saveSceneImage, fullPrompt, usesCharacter, dirOf, fileOf, readdir };
 }
 
 /** Paso en el que va el video (para la lista). */
