@@ -220,18 +220,24 @@ export async function stockClip(f, { provider, key, query, out, minSeconds = 5 }
 // ── Gemini texto ───────────────────────────────────────────────────────────────
 /** Modelos de texto de Gemini «flash», del más nuevo al más viejo (si uno está saturado se usa el siguiente). */
 export async function geminiTextModels(f, key) {
-  const all = (await geminiModels(f, key).catch(() => [])).map((n) => n.replace(/^models\//, ''))
-    .filter((n) => /^gemini-/.test(n) && /flash/.test(n) && !/image|tts|audio|live|embed|thinking|exp|lite/.test(n));
+  const names = (await geminiModels(f, key).catch(() => [])).map((n) => n.replace(/^models\//, ''))
+    .filter((n) => /^gemini-/.test(n) && !/image|tts|audio|live|embed|thinking|exp|banana|robotics|computer/.test(n));
   const ver = (n) => Number(/gemini-(\d+(?:\.\d+)?)/.exec(n)?.[1]) || 0;
-  const sorted = all.sort((a, b) => ver(b) - ver(a) || (/preview/.test(a) ? 1 : 0) - (/preview/.test(b) ? 1 : 0));
-  return sorted.length ? sorted.slice(0, 4) : ['gemini-2.5-flash'];
+  const byVer = (list) => list.sort((a, b) => ver(b) - ver(a) || (/preview/.test(a) ? 1 : 0) - (/preview/.test(b) ? 1 : 0));
+  // Primero Flash; si Google está saturado, Pro y Flash-Lite de respaldo (otro modelo suele responder aunque uno esté lleno).
+  const flash = byVer(names.filter((n) => /flash/.test(n) && !/lite/.test(n))).slice(0, 3);
+  const pro = byVer(names.filter((n) => /pro/.test(n))).slice(0, 2);
+  const lite = byVer(names.filter((n) => /flash-lite/.test(n))).slice(0, 1);
+  const list = [...flash, ...pro, ...lite];
+  return list.length ? list : ['gemini-2.5-flash'];
 }
 export const geminiTextModel = async (f, key) => (await geminiTextModels(f, key))[0];
 
 export async function geminiJson(f, key, { system, prompt, images = [], maxTokens = 8000, retryDelayMs = 2500 }) {
   const models = await geminiTextModels(f, key);
   let last = null;
-  for (let attempt = 0; attempt < Math.max(4, models.length); attempt++) {
+  // Hasta 9 intentos rotando modelos, con espera creciente (~2 minutos en total si Google sigue saturado).
+  for (let attempt = 0; attempt < Math.max(9, models.length); attempt++) {
     const model = models[attempt % models.length];
     try {
       const body = await json(await f(`${GEMINI}/models/${model}:generateContent`, {
@@ -246,7 +252,7 @@ export async function geminiJson(f, key, { system, prompt, images = [], maxToken
     } catch (err) {
       last = err;
       if (!err.retryable) throw err;
-      await new Promise((r) => setTimeout(r, retryDelayMs * (attempt + 1)));
+      await new Promise((r) => setTimeout(r, Math.min(retryDelayMs * (attempt + 1), 6 * retryDelayMs)));
     }
   }
   throw last;
