@@ -223,7 +223,8 @@ export async function geminiTextModels(f, key) {
   const names = (await geminiModels(f, key).catch(() => [])).map((n) => n.replace(/^models\//, ''))
     .filter((n) => /^gemini-/.test(n) && !/image|tts|audio|live|embed|thinking|exp|banana|robotics|computer/.test(n));
   const ver = (n) => Number(/gemini-(\d+(?:\.\d+)?)/.exec(n)?.[1]) || 0;
-  const byVer = (list) => list.sort((a, b) => ver(b) - ver(a) || (/preview/.test(a) ? 1 : 0) - (/preview/.test(b) ? 1 : 0));
+  // Primero los estables (los «preview» son los que más se saturan), luego la versión más nueva.
+  const byVer = (list) => list.sort((a, b) => (/preview/.test(a) ? 1 : 0) - (/preview/.test(b) ? 1 : 0) || ver(b) - ver(a));
   // Primero Flash; si Google está saturado, Pro y Flash-Lite de respaldo (otro modelo suele responder aunque uno esté lleno).
   const flash = byVer(names.filter((n) => /flash/.test(n) && !/lite/.test(n))).slice(0, 3);
   const pro = byVer(names.filter((n) => /pro/.test(n))).slice(0, 2);
