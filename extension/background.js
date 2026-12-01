@@ -85,6 +85,8 @@ async function attach(tabId) {
   if (state.attached.has(tabId)) return;
   await chrome.debugger.attach({ tabId }, '1.3');
   state.attached.add(tabId);
+  // Que la página se comporte como si tuviera el foco aunque la ventana esté detrás.
+  await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
 }
 chrome.debugger.onDetach.addListener((src) => state.attached.delete(src.tabId));
 async function detachAll() { for (const id of state.attached) await chrome.debugger.detach({ tabId: id }).catch(() => {}); state.attached.clear(); }
@@ -274,6 +276,7 @@ async function ensureSettings(tabId, aspect) {
   if (agent) {
     await click(tabId, agent);
     for (let i = 0; i < 10 && (await inPage(tabId, agentSwitchOn)); i++) await sleep(400);
+    if (await inPage(tabId, agentSwitchOn)) throw new Error('No pude apagar «Agente de Flow». Apágalo a mano (interruptor junto a la flecha de enviar) y vuelve a intentar.');
     await log('«Agente de Flow» apagado para generar imágenes directas');
     await sleep(800);
   }
@@ -334,6 +337,8 @@ async function runJob(job) {
   try {
     const tab = await flowTab();
     tabId = tab.id;
+    // Flow no responde a clics en pestañas ocultas: se pone al frente dentro de su ventana (conviene tenerla en una ventana aparte).
+    if (!tab.active) { await chrome.tabs.update(tabId, { active: true }); await sleep(1200); }
     await log(`Pestaña de Flow lista (${tab.url.slice(0, 60)})`);
     await ensureSettings(tabId, job.aspect);
     await log('Ajustes: Imagen · ' + job.aspect + ' · x1');
