@@ -254,11 +254,16 @@ function typePrompt(text) {
   document.execCommand('insertText', false, text);
   return ed.innerText.trim().slice(0, 30) === text.trim().slice(0, 30);
 }
-function tileSources() { return [...document.querySelectorAll('flow-image-tile img')].map((i) => i.src); }
+function tileSources() { return { count: document.querySelectorAll('flow-grid-tile-container').length, srcs: [...document.querySelectorAll('flow-image-tile img')].map((i) => i.src), first: document.querySelector('flow-grid-tile-container')?.getAttribute('aria-label') || '' }; }
 function newResult(before) {
-  const seen = new Set(before);
-  // Imagen nueva = una que no estaba antes de pulsar «Iniciar» y del tamaño de una generación (Flow da 1376×768 o más).
-  const fresh = [...document.querySelectorAll('flow-image-tile img')].find((i) => !seen.has(i.src) && i.complete && Math.max(i.naturalWidth, i.naturalHeight) >= 700);
+  // Flow pone la generación nueva al principio de la cuadrícula: se espera a que haya un mosaico más y se toma el primero.
+  const tiles = [...document.querySelectorAll('flow-grid-tile-container')];
+  if (tiles.length > before.count) {
+    const img = tiles[0].querySelector('flow-image-tile img, img');
+    if (img && img.complete && Math.max(img.naturalWidth, img.naturalHeight) >= 700 && !before.srcs.includes(img.src)) return { src: img.src, label: tiles[0].getAttribute('aria-label') || '' };
+  }
+  const seen = new Set(before.srcs);
+  const fresh = null;
   if (fresh) return { src: fresh.src };
   const busy = /\d{1,3}\s?%/.test([...document.querySelectorAll('flow-grid-tile-container')].slice(0, 6).map((t) => t.innerText).join(' '));
   const err = [...document.querySelectorAll('flow-grid-tile-container, [role=alert], .mat-mdc-snack-bar-label')].slice(0, 8).map((t) => t.innerText || '').find((t) => /no se pudo|error|infring|política|policy|couldn.t|failed|inténtalo/i.test(t));
@@ -363,6 +368,7 @@ async function runJob(job) {
     await sleep(1500);
     const image = await inPage(tabId, fetchAsDataUrl, res.src);
     await api(`/api/extension/jobs/${job.id}/result`, { method: 'POST', body: JSON.stringify({ image }) });
+    await log(`Imagen recibida de Flow: «${(res.label || '').slice(0, 60)}»`);
     const c = await cfg();
     await chrome.storage.local.set({ done: c.done + 1 });
     await log(`✓ Escena ${job.scene} lista`);
