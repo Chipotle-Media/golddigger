@@ -159,3 +159,5 @@ body{margin:0;background:#080808;padding:20px;font-family:Arial,Helvetica,sans-s
 #golddigger .st-token { word-break: break-all; user-select: all; font-size: 13px; color: #fff; }
 #golddigger audio { width: 100%; max-width: 420px; }
 @media (max-width: 900px) { #golddigger .st-layout, #golddigger .st-flow { grid-template-columns: 1fr; } #golddigger .st-steps { grid-auto-flow: column; overflow-x: auto; position: static; } }
+
+#golddigger .st-extlog { margin-top: 16px; font-size: 11px; color: #aaa; } #golddigger .st-extlog summary { cursor: pointer; color: #ddd; } #golddigger .st-extlog ol { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 3px; max-height: 220px; overflow: auto; }

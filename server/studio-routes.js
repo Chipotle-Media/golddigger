@@ -100,7 +100,7 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
   }
   const noteText = (ws, id, who) => patchData(ws, id, (d) => { d.textModel = who; return d; });
   const styleOf = (d) => (d.settings?.style === 'Personalizado' ? (d.settings?.customStyle || '') : STYLE_EN[d.settings?.style] || STYLE_EN['Caricatura 3D estilo Pixar']);
-  const fullPrompt = (d, sc) => [styleOf(d), sc.prompt, d.settings?.character ? 'The main character must look exactly like the character in the reference image.' : '', `Aspect ratio ${d.settings?.aspect || '16:9'}. No text, no letters, no logos, no watermarks.`]
+  const fullPrompt = (d, sc) => [sc.prompt.toLowerCase().includes(styleOf(d).toLowerCase().slice(0, 18)) ? '' : styleOf(d), sc.prompt, d.settings?.character ? 'The main character must look exactly like the character in the reference image.' : '', `Aspect ratio ${d.settings?.aspect || '16:9'}. No text, no letters, no logos, no watermarks.`]
     .filter(Boolean).join('. ').replace(/\.\./g, '.');
 
   // ── Proyectos ───────────────────────────────────────────────────────────────

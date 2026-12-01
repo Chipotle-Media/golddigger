@@ -42,8 +42,20 @@ export function registerExtensionRoutes(route, { store, dataDir, studio, HttpErr
     return { stream: true };
   });
 
+  // Registro reciente de la extensión (en memoria, por espacio de trabajo) para ver desde el panel qué hace en Flow.
+  const logs = new Map();
+  route('GET', '/api/extension/log', async ({ session }) => ({ lines: logs.get(session.workspace.id) || [] }));
+
   // ── Desde la extensión ──
   const ext = { auth: false, anyOrigin: true };
+  route('POST', '/api/extension/log', async ({ req }) => {
+    const t = await auth(req);
+    const body = await readJson(req);
+    const list = logs.get(t.workspaceId) || [];
+    for (const line of [].concat(body.lines || body.line || []).slice(0, 20)) list.unshift({ at: new Date().toISOString(), text: String(line).slice(0, 500) });
+    logs.set(t.workspaceId, list.slice(0, 150));
+    return { ok: true };
+  }, ext);
   route('GET', '/api/extension/ping', async ({ req }) => {
     const t = await auth(req);
     const ws = (await store.listWorkspaces()).find((w) => w.id === t.workspaceId);

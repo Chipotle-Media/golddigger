@@ -17,7 +17,13 @@ async function log(msg) {
   const { log: list = [] } = await chrome.storage.local.get('log');
   list.unshift(`${new Date().toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', second: '2-digit' })} · ${msg}`);
   await chrome.storage.local.set({ log: list.slice(0, 60) });
+  // Copia al panel de Golddigger (para poder revisar desde ahí si algo se atora en Flow).
+  const c = await cfg();
+  if (c.token) fetch(c.server.replace(/\/$/, '') + '/api/extension/log', { method: 'POST', headers: { Authorization: `Bearer ${c.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ line: `[v${chrome.runtime.getManifest().version}] ${msg}` }) }).catch(() => {});
 }
+// Mantiene vivo el service worker mientras trabaja (Chrome lo duerme tras ~30 s sin eventos).
+let keepAlive = null;
+const stayAwake = (on) => { clearInterval(keepAlive); if (on) keepAlive = setInterval(() => chrome.runtime.getPlatformInfo(() => {}), 20000); };
 async function setStatus(status) { await chrome.storage.local.set({ status }); }
 
 async function api(path, opts = {}) {
@@ -50,10 +56,16 @@ async function flowTab() {
   else await chrome.tabs.update(tab.id, { url: FLOW });
   tab = await waitTab(tab.id, (t) => t.url?.startsWith(FLOW));
   if (/\/about/.test(tab.url) || /accounts\.google/.test(tab.url)) throw new Error('No hay sesión en Google Flow en este Chrome. Abre flow.google.com e inicia sesión.');
-  await sleep(2500);
-  const pos = await inPage(tab.id, findByText, ['Nuevo proyecto', 'New project']);
-  if (!pos) throw new Error('No encontré el botón «Nuevo proyecto» en Flow.');
-  await click(tab.id, pos);
+  let pos = null;
+  for (let i = 0; i < 10 && !pos; i++) { await sleep(1000); pos = await inPage(tab.id, findByText, ['Nuevo proyecto', 'New project']); }
+  if (pos) {
+    await click(tab.id, pos);
+    try { return await waitTab(tab.id, (t) => /\/project\//.test(t.url || ''), 20000); } catch { /* se intenta abrir uno existente */ }
+  }
+  // Si no se pudo crear, se abre el proyecto más reciente.
+  const href = await inPage(tab.id, () => document.querySelector('a[href*="/project/"]')?.href || null);
+  if (!href) throw new Error('No pude crear ni abrir un proyecto en Flow. Abre uno a mano («+ Nuevo proyecto») y deja la pestaña abierta.');
+  await chrome.tabs.update(tab.id, { url: href });
   return waitTab(tab.id, (t) => /\/project\//.test(t.url || ''), 30000);
 }
 
@@ -97,8 +109,11 @@ function findByLabel(labels) {
   return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
 }
 function findByText(texts) {
-  const els = [...document.querySelectorAll('button,[role=button],[role=radio],a,mat-button-toggle')];
-  const el = els.find((e) => e.offsetParent && texts.some((t) => (e.innerText || '').replace(/\s+/g, ' ').trim().endsWith(t)));
+  // Cualquier elemento visible cuyo texto termine así (en Flow, «Nuevo proyecto» no es un <button>); se elige el más pequeño.
+  const els = [...document.querySelectorAll('button,[role=button],[role=radio],a,mat-button-toggle,div,span')]
+    .filter((e) => e.offsetParent && texts.some((t) => (e.innerText || '').replace(/\s+/g, ' ').trim().endsWith(t)) && (e.innerText || '').length < 60);
+  els.sort((a, b) => a.getBoundingClientRect().width * a.getBoundingClientRect().height - b.getBoundingClientRect().width * b.getBoundingClientRect().height);
+  const el = els[0];
   if (!el) return null;
   el.scrollIntoView({ block: 'center' });
   const r = el.getBoundingClientRect();
@@ -213,12 +228,16 @@ async function attachCharacter(tabId, job) {
 async function runJob(job) {
   await setStatus(`Generando escena ${job.scene}/${job.total} de «${job.project}»`);
   await log(`Escena ${job.scene}/${job.total} · ${job.project}`);
-  const tab = await flowTab();
-  const tabId = tab.id;
+  let tabId = null;
   try {
+    const tab = await flowTab();
+    tabId = tab.id;
+    await log(`Pestaña de Flow lista (${tab.url.slice(0, 60)})`);
     await ensureSettings(tabId, job.aspect);
-    if (job.hasCharacter) await attachCharacter(tabId, job);
+    await log('Ajustes: Imagen · ' + job.aspect + ' · x1');
+    if (job.hasCharacter) { await attachCharacter(tabId, job); await log('Personaje adjuntado'); }
     if (!(await inPage(tabId, typePrompt, job.prompt))) throw new Error('No pude escribir el prompt en Flow.');
+    await log('Prompt escrito; iniciando generación');
     const before = await inPage(tabId, tileSources);
     const go = await inPage(tabId, findByLabel, ['Iniciar generación', 'Start generation', 'Generate']);
     if (!go) throw new Error('No encontré el botón «Iniciar generación».');
@@ -251,6 +270,7 @@ async function tick() {
   const c = await cfg();
   if (!c.running || !c.token) return;
   state.busy = true;
+  stayAwake(true);
   try {
     for (let i = 0; i < 200; i++) {
       const { job } = await api('/api/extension/next', { method: 'POST', body: '{}' });
@@ -263,6 +283,7 @@ async function tick() {
     await log(`Error: ${err.message}`);
   } finally {
     state.busy = false;
+    stayAwake(false);
     await detachAll();
   }
 }

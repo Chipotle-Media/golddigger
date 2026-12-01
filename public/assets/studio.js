@@ -6,7 +6,7 @@
   const esc = (s) => gd.ui.esc(s);
   const money = (n) => '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const STEPS = ['Referencia', 'Guion', 'Prompts', 'Imágenes', 'Voz', 'Video', 'YouTube'];
-  let list = null, styles = [], openId = null, cur = null, step = 1, timer = null, voices = null, tokens = null;
+  let list = null, styles = [], openId = null, cur = null, step = 1, timer = null, voices = null, tokens = null, extLog = [];
 
   const file = (rel, v, dl) => `/api/studio/projects/${cur.project.id}/file?f=${encodeURIComponent(rel)}${v ? '&v=' + v : ''}${dl ? '&descargar' : ''}`;
   const isOpen = () => Boolean(document.getElementById('st-root'));
@@ -14,7 +14,11 @@
   const words = (t) => String(t || '').trim().split(/\s+/).filter(Boolean).length;
 
   async function loadList() { try { const r = await gd.api.get('/api/studio/projects'); list = r.projects; styles = r.styles; } catch (err) { if (err.status !== 401) list = list || []; } }
-  async function loadCur() { if (openId) cur = await gd.api.get(`/api/studio/projects/${openId}`); }
+  async function loadCur() {
+    if (!openId) return;
+    cur = await gd.api.get(`/api/studio/projects/${openId}`);
+    if (step === 4) extLog = (await gd.api.get('/api/extension/log').catch(() => ({ lines: [] }))).lines;
+  }
   function autoStep() {
     const d = cur.project.data;
     if (d.youtube) return 7; if (d.video) return 7; if (d.voice) return 6;
@@ -120,7 +124,8 @@
         ${pending ? `<p class="gd-note">${pending} en cola para Flow.</p>${ui().button('Detener', 'st-cancel')}` : ''}
         ${ready === sc.length ? `<button class="gd-button" type="button" data-act="st-step:5">Siguiente: voz →</button>` : ''}
       </aside>
-      <div class="st-tiles">${tiles}</div></div>` : '<p class="gd-note">Primero genera los prompts (paso 3).</p>'}`;
+      <div class="st-tiles">${tiles}</div></div>
+      ${extLog.length ? `<details class="st-extlog" ${pending ? 'open' : ''}><summary>Registro de la extensión</summary><ol>${extLog.slice(0, 25).map((l) => `<li>${esc(new Date(l.at).toLocaleTimeString('es-MX'))} · ${esc(l.text)}</li>`).join('')}</ol></details>` : ''}` : '<p class="gd-note">Primero genera los prompts (paso 3).</p>'}`;
   }
 
   function s5(d) {
@@ -262,9 +267,9 @@
     timer = setInterval(async () => {
       if (!isOpen()) { clearInterval(timer); return; }
       if (!cur || !busy()) return;
-      const before = JSON.stringify([cur.project.status, cur.project.updatedAt, cur.jobs.map((j) => j.status)]);
+      const before = JSON.stringify([cur.project.status, cur.project.updatedAt, cur.jobs.map((j) => j.status), extLog[0]?.at]);
       await loadCur().catch(() => {});
-      const after = JSON.stringify([cur.project.status, cur.project.updatedAt, cur.jobs.map((j) => j.status)]);
+      const after = JSON.stringify([cur.project.status, cur.project.updatedAt, cur.jobs.map((j) => j.status), extLog[0]?.at]);
       if (before === after) return;
       const typing = document.activeElement && ['TEXTAREA', 'INPUT'].includes(document.activeElement.tagName) && document.activeElement.closest('#st-root');
       if (!typing) gd.render();
