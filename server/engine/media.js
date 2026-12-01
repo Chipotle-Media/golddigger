@@ -184,9 +184,10 @@ export function buildClipAss({ hook, scenes }) {
 /** Recorta [start, end] del video horizontal y lo pasa a vertical 1080×1920: fondo desenfocado, video al centro y textos. */
 export async function verticalClip({ input, start, end, out, ass }) {
   const dur = Math.max(1, end - start);
-  const base = '[0:v]split[a][b];[a]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,gblur=sigma=28,eq=brightness=-0.12[bg];[b]scale=1080:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2';
+  // El fondo se desenfoca en chiquito y se agranda: se ve igual y cuesta mucho menos CPU.
+  const base = '[0:v]split[a][b];[a]scale=144:256:force_original_aspect_ratio=increase,crop=144:256,boxblur=6:2,scale=1080:1920,eq=brightness=-0.12[bg];[b]scale=1080:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2';
   const esc = (p) => p.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
-  const enc = ['-map', '[v]', '-map', '0:a?', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p', '-r', '30',
+  const enc = ['-map', '[v]', '-map', '0:a?', '-c:v', 'libx264', '-preset', 'superfast', '-crf', '22', '-pix_fmt', 'yuv420p', '-r', '30',
     '-af', `afade=t=in:d=0.25,afade=t=out:st=${Math.max(0, dur - 0.6).toFixed(2)}:d=0.6`, '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', out];
   const cut = ['-ss', start.toFixed(3), '-t', dur.toFixed(3), '-i', input];
   try {
