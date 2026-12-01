@@ -106,7 +106,12 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
       }
     }
     if (!(await has('google_ai'))) throw new HttpError(409, claudeError ? `${claudeError} Recarga saldo en console.anthropic.com o conecta Google AI.` : 'Conecta Claude o Google AI en Conexiones.');
-    const r = await C.geminiJson(f, await key(ws, 'google_ai', 'Google AI'), { system: sys, prompt, maxTokens });
+    let r;
+    try { r = await C.geminiJson(f, await key(ws, 'google_ai', 'Google AI'), { system: sys, prompt, maxTokens }); }
+    catch (err) {
+      if (err.retryable) throw new Error('Google Gemini está saturado en este momento (no es falla de Golddigger) y no respondió después de varios intentos. Vuelve a pulsar el botón en unos minutos.' + (claudeError ? ' Con saldo en Claude (console.anthropic.com) no dependerías de Gemini.' : ''));
+      throw err;
+    }
     await store.updateProject(ws, id, { costDelta: tokenCost('gemini', r.usage) });
     await noteText(ws, id, claudeError ? 'Gemini (Claude sin saldo)' : 'Gemini');
     return r.data;
@@ -310,20 +315,44 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
       if (p.data?.settings?.styleRef) await describeStyleSafe(ws, p.id);
       const d0 = (await store.getProject(ws, p.id)).data;
       const manualChar = d0.settings?.character?.source === 'manual';
-      const r = await claude(ws, p.id, {
-        maxTokens: 12000,
-        system: 'Eres director de arte. Decides si la historia necesita un personaje recurrente (un narrador, explorador o protagonista que aparezca en varias escenas, como en los canales de caricaturas) y escribes el prompt de UNA imagen por cada fragmento del guion, para un generador de imágenes (Nano Banana / Gemini).',
-        prompt: `Estilo visual de todo el video: ${d0.settings?.styleRef?.description || styleOf(d0)}.\n` +
-          (manualChar ? `El equipo ya subió un personaje principal${d0.character?.name ? ` llamado ${d0.character.name}` : ''}: úsalo (needed: true).\n` : '') +
-          `Título: ${script.title || ''}\n\nFragmentos (${parts.length}):\n${parts.map((t, i) => `${i + 1}. ${t}`).join('\n')}\n\n` +
-          '1) "character": si un personaje recurrente hace la historia más atractiva y coherente, needed=true, un nombre corto en español y su descripción visual en INGLÉS (edad, complexión, cara, pelo, ropa, colores, accesorios), coherente con el estilo. Si el video funciona mejor sin personaje (solo animales, lugares u objetos), needed=false.\n' +
-          `2) "prompts": para CADA fragmento, en el mismo orden y exactamente ${parts.length}, un prompt en INGLÉS de 25 a 60 palabras: sujeto, acción, entorno, encuadre e iluminación. Que cada imagen se vea claramente distinta a la anterior: cambia el sujeto, el lugar, el plano (gran plano general, plano medio, primer plano, detalle, vista aérea, contrapicado, por encima del hombro…), la hora del día y la paleta de color; nunca repitas el mismo plano o sujeto en dos escenas seguidas. Empieza directamente por el sujeto (nunca con «photograph of», «illustration of» ni con el estilo). Cuando aparezca el personaje escribe literalmente "the main character" (sin describir su físico, eso lo da la imagen de referencia). No pongas el estilo en cada prompt. Sin texto en la imagen.\n` +
-          'Devuelve: {"character": {"needed": true, "name": "...", "description": "..."}, "prompts": ["..."]}'
+      const look = d0.settings?.styleRef?.description || styleOf(d0);
+      // a) Personaje: una llamada corta con el guion completo.
+      await store.updateProject(ws, p.id, { task: 'Decidiendo el personaje' });
+      const rc = await claude(ws, p.id, {
+        maxTokens: 1500,
+        system: 'Eres director de arte. Decides si una historia necesita un personaje recurrente (un narrador, explorador o protagonista que aparezca en varias escenas, como en los canales de caricaturas).',
+        prompt: `Estilo visual: ${look}.\nTítulo: ${script.title || ''}\nGuion:\n${script.text.slice(0, 9000)}\n\n` +
+          (manualChar ? `El equipo ya subió un personaje principal${d0.character?.name ? ` llamado ${d0.character.name}` : ''}: needed=true.\n` : '') +
+          'Si un personaje recurrente hace la historia más atractiva y coherente: needed=true, un nombre corto en español y su descripción visual en INGLÉS (edad, complexión, cara, pelo, ropa, colores, accesorios), coherente con el estilo. Si funciona mejor sin personaje (solo animales, lugares, hechos u objetos): needed=false.\n' +
+          'Devuelve: {"character": {"needed": true, "name": "...", "description": "..."}}'
       });
-      const prompts = Array.isArray(r.prompts) ? r.prompts.map((x) => String(x || '').trim()) : [];
-      if (prompts.length !== parts.length || prompts.some((x) => !x)) throw new Error(`Se recibieron ${prompts.length} prompts para ${parts.length} escenas. Intenta de nuevo.`);
-      const ch = r.character && typeof r.character === 'object' ? r.character : {};
+      const ch = rc.character && typeof rc.character === 'object' ? rc.character : {};
       const character = { needed: manualChar || (ch.needed === true && Boolean(String(ch.description || '').trim())), name: String(ch.name || d0.character?.name || '').slice(0, 60), description: String(ch.description || '').slice(0, 800) };
+      // b) Prompts en tandas de 15 escenas: peticiones chicas fallan mucho menos cuando la IA está saturada.
+      const BATCH = 15;
+      const prompts = [];
+      const batches = Math.ceil(parts.length / BATCH);
+      for (let b = 0; b < batches; b++) {
+        const from = b * BATCH, chunk = parts.slice(from, from + BATCH);
+        await store.updateProject(ws, p.id, { task: `Escribiendo los prompts (${b + 1} de ${batches})` });
+        let got = null;
+        for (let tryN = 0; tryN < 3 && !got; tryN++) {
+          const r = await claude(ws, p.id, {
+            maxTokens: 6000,
+            system: 'Eres director de arte. Escribes el prompt de UNA imagen por cada fragmento de un guion, para un generador de imágenes (Nano Banana / Gemini).',
+            prompt: `Estilo visual de todo el video: ${look}.\nTítulo: ${script.title || ''}\n` +
+              (character.needed ? `La historia tiene un personaje recurrente${character.name ? ` (${character.name})` : ''}; cuando aparezca escribe literalmente "the main character" (sin describir su físico).\n` : 'No hay personaje recurrente.\n') +
+              (prompts.length ? `Prompt de la escena anterior (no repitas su plano ni su sujeto): ${prompts.at(-1)}\n` : '') +
+              `\nFragmentos ${from + 1} a ${from + chunk.length} (${chunk.length}):\n${chunk.map((t, i) => `${from + i + 1}. ${t}`).join('\n')}\n\n` +
+              `Para CADA fragmento, en el mismo orden y exactamente ${chunk.length}, un prompt en INGLÉS de 25 a 60 palabras: sujeto, acción, entorno, encuadre e iluminación. Que cada imagen se vea claramente distinta a la anterior: cambia el sujeto, el lugar, el plano (gran plano general, plano medio, primer plano, detalle, vista aérea, contrapicado, por encima del hombro…), la hora del día y la paleta de color. Empieza directamente por el sujeto (nunca con «photograph of», «illustration of» ni con el estilo). No pongas el estilo en cada prompt. Sin texto en la imagen.\n` +
+              'Devuelve: {"prompts": ["..."]}'
+          });
+          const list = Array.isArray(r.prompts) ? r.prompts.map((x) => String(x || '').trim()) : [];
+          if (list.length === chunk.length && list.every(Boolean)) got = list;
+        }
+        if (!got) throw new Error(`La IA no devolvió bien los prompts de las escenas ${from + 1} a ${from + chunk.length}. Intenta de nuevo.`);
+        prompts.push(...got);
+      }
       await store.cancelFlowJobs(ws, p.id);
       await patchData(ws, p.id, (d) => {
         d.scenes = parts.map((text, i) => ({ n: i + 1, text, prompt: prompts[i], image: null }));
