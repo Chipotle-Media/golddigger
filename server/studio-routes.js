@@ -65,7 +65,9 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
     const seen = tokens.map((t) => t.lastSeen).filter(Boolean).sort().at(-1) || null;
     return { project: { ...p, data: publicData(p.data) }, jobs: jobs.map((j) => ({ id: j.id, scene: j.scene, status: j.status, error: j.error, attempts: j.attempts })), extension: { paired: tokens.length > 0, lastSeen: seen } };
   }
-  const publicData = (d) => ({ ...d, aiLabel: aiLabelOf(d), aiLabelAuto: realisticLook(d), reference: d.reference ? { ...d.reference, transcript: d.reference.transcript } : null });
+  // «Flow asistido»: la página copia el prompt completo de cada escena (con estilo e indicaciones) y el del personaje.
+  const publicData = (d) => ({ ...d, scenes: d.scenes?.map((sc) => ({ ...sc, full: fullPrompt(d, sc), withCharacter: usesCharacter(d, sc) })),
+    characterFull: d.character?.needed || d.settings?.character ? characterPrompt(d) : null, aiLabel: aiLabelOf(d), aiLabelAuto: realisticLook(d), reference: d.reference ? { ...d.reference, transcript: d.reference.transcript } : null });
 
   /** Tarea en segundo plano: el video queda «trabajando» y la pantalla consulta el avance. */
   async function task(ws, p, name, fn) {
@@ -168,7 +170,7 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
     const channelId = Number(body.channelId) || null;
     if (channelId && !(await store.getChannel(ws, channelId))) throw new HttpError(400, 'Canal no encontrado.');
     const p = await store.createProject(ws, { channelId, title: String(body.title || '').trim().slice(0, 120) || 'Video nuevo', createdBy: session.user.id,
-      data: { settings: { style: STUDIO_STYLES[0], aspect: '16:9', minutes: 3, imageEngine: 'flow' } } });
+      data: { settings: { style: STUDIO_STYLES[0], aspect: '16:9', minutes: 3, imageEngine: 'manual' } } });
     res.statusCode = 201;
     return view(ws, p);
   });
@@ -189,7 +191,7 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
       if (typeof b.settings.customStyle === 'string') s.customStyle = b.settings.customStyle.slice(0, 500);
       if (['16:9', '9:16'].includes(b.settings.aspect)) s.aspect = b.settings.aspect;
       if ([1, 2, 3, 4, 5, 6, 8, 10].includes(Number(b.settings.minutes))) s.minutes = Number(b.settings.minutes);
-      if (['flow', 'gemini'].includes(b.settings.imageEngine)) s.imageEngine = b.settings.imageEngine;
+      if (['flow', 'gemini', 'manual'].includes(b.settings.imageEngine)) s.imageEngine = b.settings.imageEngine;
       if (typeof b.settings.voiceId === 'string' && /^[\w-]{5,40}$/.test(b.settings.voiceId)) s.voiceId = b.settings.voiceId;
       if (typeof b.settings.music === 'boolean') s.music = b.settings.music;
       data.settings = s;
@@ -350,6 +352,7 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
     }
     if (!targets.length && !b.redoCharacter) throw new HttpError(400, 'Todas las escenas ya tienen imagen. Elige «Rehacer» en la que quieras cambiar.');
     const engine = b.engine === 'gemini' ? 'gemini' : (p.data?.settings?.imageEngine || 'flow');
+    if (engine === 'manual') throw new HttpError(400, 'En «Flow asistido» las imágenes las generas tú en Flow: copia el prompt de la escena y pega aquí la imagen (Cmd+V). Para que se generen solas, elige Gemini API en Ajustes.');
     const needChar = needsCharacterImage(p.data) || b.redoCharacter === true;
     if (engine === 'flow') {
       if (!(await store.listExtensionTokens(ws)).length) throw new HttpError(409, 'Conecta la extensión de Chrome (botón «Extensión de Flow») para generar en Google Flow.');

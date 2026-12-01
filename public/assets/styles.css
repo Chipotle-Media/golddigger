@@ -162,4 +162,4 @@ body{margin:0;background:#080808;padding:20px;font-family:Arial,Helvetica,sans-s
 
 #golddigger .st-extlog { margin-top: 16px; font-size: 11px; color: #aaa; } #golddigger .st-extlog summary { cursor: pointer; color: #ddd; } #golddigger .st-extlog ol { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 3px; max-height: 220px; overflow: auto; }
 #golddigger .st-char { max-width: 220px; justify-self: center; }
-#golddigger .st-charinfo { margin-bottom: 14px; } #golddigger .st-charinfo label { display: grid; gap: 6px; }
+#golddigger .st-charinfo { margin-bottom: 14px; } #golddigger .st-charinfo label { display: grid; gap: 6px; }#golddigger .st-tile.target{outline:2px solid var(--gd-red);outline-offset:2px}#golddigger .st-tile[data-n]{cursor:pointer}#golddigger .st-badge{font-size:9px;background:#41351c;color:#e7c46e;padding:2px 6px;border-radius:4px;white-space:nowrap}#golddigger .st-primary{border-color:var(--gd-red);color:#fff;background:#3a1a22}#golddigger .st-steps{margin:6px 0 10px;padding-left:18px;display:grid;gap:8px;font-size:11px;color:#c8c8c8}#golddigger .st-steps .gd-button{padding:4px 9px}

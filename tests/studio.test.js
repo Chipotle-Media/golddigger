@@ -144,6 +144,12 @@ for (const [label, makeStore] of stores) test(`estudio de punta a punta (${label
   assert.equal(scenes.map((s) => s.text).join(' '), guion.replace(/\n\n/g, ' '), 'el guion se reparte sin cambiar el texto');
 
   // 4. Imágenes con la extensión de Flow
+  // Flow asistido (predeterminado): no se genera en el servidor; la página copia el prompt completo de cada escena.
+  assert.equal(v.project.data.settings.imageEngine, 'manual');
+  assert.equal((await call('POST', `/api/studio/projects/${id}/images`, {})).status, 400);
+  assert.match(v.project.data.scenes[0].full, /Art style:/);
+  assert.ok(v.project.data.characterFull, 'prompt del personaje para copiar');
+  await call('PATCH', `/api/studio/projects/${id}`, { settings: { imageEngine: 'flow' } });
   assert.equal((await call('POST', `/api/studio/projects/${id}/images`, {})).status, 409, 'sin extensión conectada');
   const tk = (await call('POST', '/api/extension/tokens', { label: 'Chrome' })).data.token;
   assert.match(tk, /^gdx_/);

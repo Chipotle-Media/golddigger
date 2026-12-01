@@ -7,6 +7,7 @@
   const money = (n) => '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const STEPS = ['Referencia', 'Guion', 'Prompts', 'Imágenes', 'Voz', 'Video', 'YouTube'];
   let list = null, styles = [], openId = null, cur = null, step = 1, timer = null, voices = null, tokens = null, extLog = [];
+  let pasteTo = null; // «Flow asistido»: escena (número) o 'char' que recibe la imagen pegada
 
   const file = (rel, v, dl) => `/api/studio/projects/${cur.project.id}/file?f=${encodeURIComponent(rel)}${v ? '&v=' + v : ''}${dl ? '&descargar' : ''}`;
   const isOpen = () => Boolean(document.getElementById('st-root'));
@@ -104,9 +105,16 @@
     const extOk = ext.lastSeen && Date.now() - Date.parse(ext.lastSeen) < 90000;
     const pending = cur.jobs.filter((j) => ['pending', 'claimed'].includes(j.status)).length;
     const ready = sc.filter((x) => x.image).length;
+    const manual = (s.imageEngine || 'manual') === 'manual';
+    const needCharImg = Boolean(d.characterFull && !s.character);
+    if (manual) pasteTo = nextTarget(d, pasteTo);
     const tiles = sc.map((x) => {
       const j = jobOf(x.n);
       const st = j && ['pending', 'claimed'].includes(j.status) ? (j.status === 'claimed' ? 'Generando en Flow…' : 'En cola') : j?.status === 'failed' ? `Error: ${j.error || ''}` : '';
+      if (manual) return `<figure class="st-tile ${x.image ? 'has' : ''} ${pasteTo === x.n ? 'target' : ''}" data-n="${x.n}">
+        ${x.image ? `<img alt="Escena ${x.n}" loading="lazy" src="${file(x.image, x.v)}">` : `<div class="st-ph">${pasteTo === x.n ? 'Pega aquí la imagen (Cmd+V) o arrástrala' : 'Sin imagen'}</div>`}
+        <figcaption><b>${x.n}</b> ${x.withCharacter ? '<span class="st-badge">con personaje</span> ' : ''}${esc(x.prompt.slice(0, 110))}${x.prompt.length > 110 ? '…' : ''}</figcaption>
+        <div class="st-tileacts"><button class="gd-button ${pasteTo === x.n ? 'st-primary' : ''}" type="button" data-act="st-copy:${x.n}">Copiar prompt</button><label class="gd-button st-upl">Subir<input type="file" accept="image/png,image/jpeg,image/webp" data-scene="${x.n}" hidden></label></div></figure>`;
       return `<figure class="st-tile ${x.image ? 'has' : ''}">
         ${x.image ? `<img alt="Escena ${x.n}" loading="lazy" src="${file(x.image, x.v)}">` : `<div class="st-ph">${st ? `<span class="${j?.status === 'failed' ? 'gd-error' : ''}">${esc(st)}</span>` : 'Sin imagen'}</div>`}
         <figcaption><b>${x.n}</b> ${esc(x.prompt.slice(0, 110))}${x.prompt.length > 110 ? '…' : ''}</figcaption>
@@ -114,9 +122,19 @@
         ${st && x.image ? `<small class="st-tilestate">${esc(st)}</small>` : ''}</figure>`;
     }).join('');
     return `
-    <div class="gd-panelhead"><div><h2>4 · Imágenes</h2><p>Como en la extensión de Flow: personaje de referencia, una imagen por prompt, e «Iniciar». ${ready}/${sc.length} listas.</p></div></div>
+    <div class="gd-panelhead"><div><h2>4 · Imágenes</h2><p>${manual ? 'Flow asistido: copias el prompt, generas en Flow y pegas aquí la imagen.' : 'Personaje de referencia, una imagen por prompt, e «Iniciar».'} ${ready}/${sc.length} listas.</p></div></div>
     ${sc.length ? `<div class="st-flow">
       <aside class="st-flowside">
+        ${manual ? `<div class="st-box st-assist"><h3>Flow asistido</h3>
+          <ol class="st-steps">
+            <li><a class="gd-button" href="https://flow.google.com/" target="_blank" rel="noopener noreferrer">Abrir Flow</a> en modo Imagen, ${esc(s.aspect || '16:9')}, x1.</li>
+            ${s.character ? `<li>Agrega una vez el personaje como ingrediente: <a class="gd-button" href="${file(s.character.file, s.character.v, true)}">Descargar personaje</a> (úsalo solo en las escenas «con personaje»).</li>` : ''}
+            <li>Pulsa <b>Copiar prompt</b> ${needCharImg ? 'del personaje' : 'en la escena marcada'}, pégalo en Flow y genera.</li>
+            <li>En Flow: clic derecho en la imagen → <b>Copiar imagen</b>. Aquí: <b>Cmd+V</b>. Se guarda y se copia el prompt siguiente.</li>
+          </ol>
+          ${needCharImg ? `<div class="gd-flex"><button class="gd-action" type="button" data-act="st-copy:char">Copiar prompt del personaje</button></div><p class="gd-note">${pasteTo === 'char' ? 'Lo siguiente que pegues será el personaje.' : ''}</p>` : ''}
+          <p class="gd-note">${ready}/${sc.length} listas.</p>
+        </div>` : ''}
         <div class="st-box"><h3>Estilo visual de referencia</h3>
           ${s.styleRef ? `<img class="st-char" alt="Referencia de estilo" src="${file(s.styleRef.file, s.styleRef.v)}"><p class="gd-note">${s.styleRef.description ? `Estilo detectado (se aplica a cada imagen sin copiar la referencia): ${esc(s.styleRef.description)}` : 'Analizando el estilo… se describirá con palabras al iniciar.'}</p><div class="gd-flex">${ui().button('Quitar', 'st-style-remove')}</div>` : '<p class="gd-note">Opcional: sube una imagen con el estilo que buscas (colores, trazo, iluminación). Se toma solo su estilo, sin copiar lo que aparece en ella.</p>'}
           <label class="gd-button st-upl">${s.styleRef ? 'Cambiar referencia' : 'Subir o agregar referencia'}<input id="st-stylefile" type="file" accept="image/png,image/jpeg,image/webp" hidden></label>
@@ -125,7 +143,7 @@
           ${(() => {
             const cj = jobOf(0);
             const busyChar = cj && ['pending', 'claimed'].includes(cj.status);
-            if (s.character) return `<img class="st-char" alt="Personaje" src="${file(s.character.file, s.character.v)}"><p class="gd-note">${s.character.source === 'auto' ? 'Diseñado automáticamente según la historia.' : 'Personaje subido por el equipo.'}</p><div class="gd-flex">${ui().button('Rehacer personaje', 'st-char-redo')}</div>`;
+            if (s.character) return `<img class="st-char" alt="Personaje" src="${file(s.character.file, s.character.v)}"><p class="gd-note">${s.character.source === 'auto' ? 'Diseñado automáticamente según la historia.' : 'Personaje subido por el equipo.'}</p><div class="gd-flex">${manual ? `<button class="gd-button" type="button" data-act="st-copy:char">Rehacer: copiar su prompt</button>` : ui().button('Rehacer personaje', 'st-char-redo')}</div>${manual && pasteTo === 'char' ? '<p class="gd-note">Lo siguiente que pegues reemplaza al personaje.</p>' : ''}`;
             if (busyChar) return `<div class="st-ph">${cj.status === 'claimed' ? 'Diseñando el personaje en Flow…' : 'En cola: se diseña primero'}</div>`;
             if (cj?.status === 'failed') return `<p class="gd-error">No se pudo diseñar: ${esc(cj.error || '')}</p><div class="gd-flex">${ui().button('Reintentar', 'st-char-redo')}</div>`;
             if (d.character?.needed) return `<p class="gd-note">Se creará automáticamente al pulsar «Iniciar»: ${esc((d.character.description || '').slice(0, 140))}${(d.character.description || '').length > 140 ? '…' : ''}</p>`;
@@ -135,11 +153,11 @@
         </div>
         <div class="st-box"><h3>Ajustes</h3>
           <p class="gd-note">Formato ${esc(s.aspect || '16:9')} · 1 imagen por prompt · estilo «${esc(s.style || '')}»</p>
-          <label>Generar con<select id="st-engine"><option value="flow" ${s.imageEngine !== 'gemini' ? 'selected' : ''}>Google Flow · extensión (gratis)</option><option value="gemini" ${s.imageEngine === 'gemini' ? 'selected' : ''}>Gemini API (~$0.07 c/u)</option></select></label>
-          ${s.imageEngine !== 'gemini' ? `<p class="st-extstate ${extOk ? 'ok' : ''}"><span class="dot"></span>${!ext.paired ? 'Extensión sin conectar' : extOk ? 'Extensión trabajando' : `Extensión conectada · sin actividad${ext.lastSeen ? ' desde ' + new Date(ext.lastSeen).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' }) : ''}`}</p>
+          <label>Generar con<select id="st-engine"><option value="manual" ${manual ? 'selected' : ''}>Flow asistido · tú generas (gratis)</option><option value="gemini" ${s.imageEngine === 'gemini' ? 'selected' : ''}>Gemini API · automático (~$0.07 c/u)</option><option value="flow" ${s.imageEngine === 'flow' ? 'selected' : ''}>Flow automático · extensión (Google puede bloquearlo)</option></select></label>
+          ${s.imageEngine === 'flow' ? `<p class="st-extstate ${extOk ? 'ok' : ''}"><span class="dot"></span>${!ext.paired ? 'Extensión sin conectar' : extOk ? 'Extensión trabajando' : `Extensión conectada · sin actividad${ext.lastSeen ? ' desde ' + new Date(ext.lastSeen).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' }) : ''}`}</p>
           ${!ext.paired ? ui().button('Conectar extensión', 'st-ext') : extOk ? '' : '<p class="gd-note">Abre la extensión en Chrome y pulsa «Empezar».</p>'}` : ''}
         </div>
-        <button class="gd-action st-go" type="button" data-act="st-images" ${busy() ? 'disabled' : ''}>${ready ? `Iniciar las ${sc.length - ready} que faltan` : `Iniciar · ${sc.length} imágenes`}</button>
+        ${manual ? '' : `<button class="gd-action st-go" type="button" data-act="st-images" ${busy() ? 'disabled' : ''}>`}${manual ? '' : `${ready ? `Iniciar las ${sc.length - ready} que faltan` : `Iniciar · ${sc.length} imágenes`}</button>`}
         ${pending ? `<p class="gd-note">${pending} en cola para Flow.</p>${ui().button('Detener', 'st-cancel')}` : ''}
         ${ready === sc.length ? `<button class="gd-button" type="button" data-act="st-step:5">Siguiente: voz →</button>` : ''}
       </aside>
@@ -205,6 +223,56 @@
     if (isOpen()) gd.render();
   }
   const pid = () => cur.project.id;
+  /** Siguiente destino al pegar: el personaje si falta, si no la escena elegida o la primera sin imagen. */
+  function nextTarget(d, want) {
+    if (want === 'char' && d.characterFull) return 'char'; // también para rehacer un personaje que ya existe
+    if (d.characterFull && !d.settings?.character) return want == null ? 'char' : want;
+    const sc = d.scenes || [];
+    if (typeof want === 'number' && sc[want - 1] && !sc[want - 1].image) return want;
+    return sc.find((x) => !x.image)?.n ?? null;
+  }
+  async function copyPrompt(target, quiet) {
+    const d = cur.project.data;
+    const text = target === 'char' ? d.characterFull : d.scenes?.[target - 1]?.full;
+    if (!text) return;
+    pasteTo = target;
+    try { await navigator.clipboard.writeText(text); if (!quiet) gd.notify(target === 'char' ? 'Prompt del personaje copiado: pégalo en Flow (formato 1:1).' : `Prompt de la escena ${target} copiado: pégalo en Flow.`); }
+    catch { gd.notify('No se pudo copiar solo; selecciona el texto del prompt y cópialo.'); }
+    if (isOpen()) gd.render();
+  }
+  const toDataUrl = (blob) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = rej; r.readAsDataURL(blob); });
+  async function placeImage(blob, target) {
+    if (!cur || target == null) return gd.notify('Todas las escenas ya tienen imagen.');
+    if (blob.size > 8 * 1024 * 1024) return gd.notify('La imagen pesa más de 8 MB.');
+    const data = await toDataUrl(blob);
+    await act(() => (target === 'char' ? gd.api.post(`/api/studio/projects/${pid()}/character`, { data }) : gd.api.post(`/api/studio/projects/${pid()}/images/${target}/upload`, { data })),
+      target === 'char' ? 'Personaje guardado.' : `Escena ${target} guardada.`);
+    // Se copia sola la siguiente escena para seguir: Flow → Copiar imagen → Cmd+V aquí.
+    const next = nextTarget(cur.project.data, null);
+    if (next != null) await copyPrompt(next, true).then(() => gd.notify(`${target === 'char' ? 'Personaje guardado' : `Escena ${target} guardada`}. Prompt ${next === 'char' ? 'del personaje' : `de la escena ${next}`} copiado.`));
+    else gd.notify('¡Listas todas las imágenes! Sigue con la voz.');
+  }
+  const assisting = () => isOpen() && step === 4 && cur && (cur.project.data.settings?.imageEngine || 'manual') === 'manual';
+  document.addEventListener('paste', (e) => {
+    if (!assisting() || e.target.closest?.('input,textarea,[contenteditable]')) return;
+    const item = [...(e.clipboardData?.items || [])].find((i) => i.type.startsWith('image/'));
+    if (!item) return;
+    e.preventDefault();
+    placeImage(item.getAsFile(), nextTarget(cur.project.data, pasteTo));
+  });
+  // Clic en una escena (fuera de los botones): ahí va lo próximo que pegues.
+  root.addEventListener('click', (e) => {
+    const tile = assisting() && !e.target.closest('[data-act],label,a') && e.target.closest('.st-tile[data-n]');
+    if (tile) { pasteTo = Number(tile.dataset.n); gd.render(); }
+  });
+  root.addEventListener('dragover', (e) => { if (assisting() && e.target.closest('.st-tile[data-n]')) e.preventDefault(); });
+  root.addEventListener('drop', (e) => {
+    const tile = assisting() && e.target.closest('.st-tile[data-n]');
+    const fl = tile && [...(e.dataTransfer?.files || [])].find((x) => x.type.startsWith('image/'));
+    if (!fl) return;
+    e.preventDefault();
+    placeImage(fl, Number(tile.dataset.n));
+  });
   const patchP = (body) => gd.api.patch(`/api/studio/projects/${pid()}`, body);
 
   root.addEventListener('click', async (e) => {
@@ -224,6 +292,7 @@
     else if (a === 'st-prompts') { await saveStyle(); act(() => gd.api.post(`/api/studio/projects/${pid()}/prompts`, {})); }
     else if (a === 'st-images') act(() => gd.api.post(`/api/studio/projects/${pid()}/images`, {}), cur.project.data.settings?.imageEngine === 'gemini' ? null : 'Enviado a la extensión de Flow.');
     else if (a === 'st-img') act(() => gd.api.post(`/api/studio/projects/${pid()}/images`, { scenes: [Number(arg)] }));
+    else if (a === 'st-copy') copyPrompt(arg === 'char' ? 'char' : Number(arg));
     else if (a === 'st-cancel') act(() => gd.api.post(`/api/studio/projects/${pid()}/cancel`, {}), 'Detenido.');
     else if (a === 'st-char-remove') act(() => gd.api.post(`/api/studio/projects/${pid()}/character`, { remove: true }));
     else if (a === 'st-style-remove') act(() => gd.api.post(`/api/studio/projects/${pid()}/style`, { remove: true }));
