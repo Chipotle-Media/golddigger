@@ -115,7 +115,7 @@ El **Estudio** es la pantalla principal. Sigue paso a paso el método manual (No
 1. **Referencia:** enlace y transcripción del video que funciona en el nicho.
 2. **Guion nuevo:** Claude escribe uno sobre el mismo tema y con la misma estructura, con sus palabras y datos nuevos. Hay control de parecido: si coincide más del 12 %, se reescribe.
 3. **Prompts:** el guion se divide en fragmentos de unas 18 palabras, sin cambiar el texto, y Claude escribe un prompt de imagen por fragmento con el estilo elegido.
-4. **Imágenes:** con un personaje de referencia, una imagen por prompt y el botón «Iniciar». Se generan en **Google Flow** con la extensión de Chrome, en la cuenta del usuario (Nano Banana cuesta 0 puntos). También se pueden generar con Gemini API o subir a mano.
+4. **Imágenes:** una imagen por prompt y el botón «Iniciar». Opcionalmente se sube una **referencia de estilo visual**, que se adjunta a todas las imágenes. El **personaje se crea solo**: al escribir los prompts, la IA decide si la historia tiene un protagonista y lo describe (en el paso 3 se puede editar o quitar). Su imagen es la primera que se genera (escena 0, 1:1) y se adjunta solo a las escenas donde aparece «main character». Se puede rehacer o reemplazar subiendo una imagen propia. Se generan en **Google Flow** con la extensión de Chrome, en la cuenta del usuario (Nano Banana cuesta 0 puntos). También se pueden generar con Gemini API o subir a mano.
 5. **Voz:** ElevenLabs narra el guion de corrido con marcas de tiempo y se reparte entre las imágenes.
 6. **Video:** imágenes con movimiento suave, voz, música opcional y subtítulos, a 1080p (o 1080×1920).
 7. **YouTube:** se sube en privado con título, descripción, miniatura y subtítulos.
@@ -129,7 +129,7 @@ Código: `server/studio-routes.js`, `public/assets/studio.js`, migración `008_e
 - Por cada trabajo hace esto:
   - pide `POST /api/extension/next`;
   - en una pestaña de flow.google.com/project/… ajusta Imagen, la proporción y x1;
-  - adjunta el personaje (intercepta el `input[type=file]` de «Subir archivo multimedia»);
+  - adjunta las referencias del trabajo (estilo y/o personaje, `GET /api/extension/jobs/:id/refs`) soltándolas en la caja del prompt;
   - escribe el prompt en el editor ProseMirror y pulsa «Iniciar generación»;
   - espera la nueva imagen en `flow-image-tile` y la sube con `POST /api/extension/jobs/:id/result`.
 - Flow ignora los clics sintéticos, así que la extensión usa `chrome.debugger` (`Input.dispatchMouseEvent`) para hacer clics reales.

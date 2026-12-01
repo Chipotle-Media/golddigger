@@ -162,3 +162,4 @@ body{margin:0;background:#080808;padding:20px;font-family:Arial,Helvetica,sans-s
 
 #golddigger .st-extlog { margin-top: 16px; font-size: 11px; color: #aaa; } #golddigger .st-extlog summary { cursor: pointer; color: #ddd; } #golddigger .st-extlog ol { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 3px; max-height: 220px; overflow: auto; }
 #golddigger .st-char { max-width: 220px; justify-self: center; }
+#golddigger .st-charinfo { margin-bottom: 14px; } #golddigger .st-charinfo label { display: grid; gap: 6px; }

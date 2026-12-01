@@ -72,9 +72,15 @@ export function registerExtensionRoutes(route, { store, dataDir, studio, HttpErr
     const t = await auth(req);
     const job = await store.claimFlowJob(t.workspaceId);
     if (!job) return { job: null };
-    const p = await store.getProject(t.workspaceId, job.projectId);
+    let p = await store.getProject(t.workspaceId, job.projectId);
     if (!p) { await store.finishFlowJob(t.workspaceId, job.id, { status: 'canceled' }); return { job: null }; }
-    return { job: { id: job.id, scene: job.scene, total: p.data?.scenes?.length || 0, prompt: job.prompt, aspect: p.data?.settings?.aspect || '16:9', hasCharacter: Boolean(p.data?.settings?.character) && /main character/i.test(job.prompt), project: p.title, projectId: p.id, attempt: job.attempts } };
+    // Una escena con el personaje espera a que el diseño del personaje (escena 0) esté listo, salvo que haya fallado.
+    if (job.scene > 0 && studio.usesCharacter(p.data, p.data.scenes?.[job.scene - 1]) && !p.data.settings?.character) {
+      const charJobs = (await store.listFlowJobs(t.workspaceId, p.id)).filter((j) => j.scene === 0);
+      if (charJobs.some((j) => ['pending', 'claimed'].includes(j.status))) { await store.releaseFlowJob(t.workspaceId, job.id); return { job: null, waiting: 'personaje' }; }
+    }
+    const refs = await studio.refsFor(p.id, p.data, job.scene);
+    return { job: { id: job.id, scene: job.scene, total: p.data?.scenes?.length || 0, prompt: job.prompt, aspect: p.data?.settings?.aspect || '16:9', hasCharacter: refs.some((r) => r.kind === 'character'), refs: refs.length, kind: job.scene === 0 ? 'personaje' : 'escena', aspect: job.scene === 0 ? '1:1' : (p.data?.settings?.aspect || '16:9'), project: p.title, projectId: p.id, attempt: job.attempts } };
   }, ext);
 
   route('GET', '/api/extension/jobs/:id/character', async ({ req, params }) => {
@@ -86,6 +92,15 @@ export function registerExtensionRoutes(route, { store, dataDir, studio, HttpErr
     if (!c) throw new HttpError(404, 'El video no tiene personaje de referencia.');
     const buf = await readFile(path.join(dataDir, 'studio', String(p.id), c.file));
     return { mime: c.mime, name: `personaje-${p.id}.${c.file.split('.').pop()}`, data: buf.toString('base64') };
+  }, ext);
+
+  // Referencias (estilo y personaje) que la extensión adjunta en Flow antes de generar.
+  route('GET', '/api/extension/jobs/:id/refs', async ({ req, params }) => {
+    const t = await auth(req);
+    const job = await store.getFlowJob(t.workspaceId, intId(params.id));
+    if (!job) throw new HttpError(404, 'Trabajo no encontrado.');
+    const p = await store.getProject(t.workspaceId, job.projectId);
+    return { refs: p ? await studio.refsFor(p.id, p.data, job.scene) : [] };
   }, ext);
 
   route('POST', '/api/extension/jobs/:id/result', async ({ req, params }) => {

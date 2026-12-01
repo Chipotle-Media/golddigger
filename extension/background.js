@@ -308,45 +308,52 @@ async function ensureSettings(tabId, aspect) {
   await pressEscape(tabId);
 }
 
-async function attachCharacter(tabId, job) {
-  const ch = await api(`/api/extension/jobs/${job.id}/character`);
-  await inPage(tabId, clearChips);
-  await sleep(300);
+/** Adjunta una imagen de referencia a la barra de Flow. Devuelve true si quedó como ingrediente. */
+async function attachOne(tabId, ref) {
   const before = await inPage(tabId, chipCount);
   // Versión nueva de Flow: subir a la biblioteca (soltando el archivo) y elegirlo en la lista de ingredientes.
-  if (!(await inPage(tabId, inLibrary, ch.name))) {
-    await inPage(tabId, dropUpload, ch.data, ch.mime, ch.name);
-    for (let i = 0; i < 30 && !(await inPage(tabId, inLibrary, ch.name)); i++) await sleep(1000);
+  if (!(await inPage(tabId, inLibrary, ref.name))) {
+    await inPage(tabId, dropUpload, ref.data, ref.mime, ref.name);
+    for (let i = 0; i < 30 && !(await inPage(tabId, inLibrary, ref.name)); i++) await sleep(1000);
   }
-  if (await inPage(tabId, inLibrary, ch.name)) {
+  if (await inPage(tabId, inLibrary, ref.name)) {
     await inPage(tabId, openPicker);
     let res = 'sin-lista';
-    for (let i = 0; i < 8 && res === 'sin-lista'; i++) { await sleep(600); res = await inPage(tabId, pickOption, ch.name); }
+    for (let i = 0; i < 8 && res === 'sin-lista'; i++) { await sleep(600); res = await inPage(tabId, pickOption, ref.name); }
     for (let i = 0; i < 10 && (await inPage(tabId, chipCount)) <= before; i++) await sleep(500);
-    if ((await inPage(tabId, chipCount)) > before) return;
+    if ((await inPage(tabId, chipCount)) > before) return true;
     await pressEscape(tabId);
   }
   // Versión anterior de Flow: botón «Subir archivo multimedia» del diálogo de ingredientes.
-  await inPage(tabId, armUpload, ch.data, ch.mime, ch.name);
+  await inPage(tabId, armUpload, ref.data, ref.mime, ref.name);
   const add = (await inPage(tabId, findByLabel, ['Añadir ingredientes a ventana para peticiones', 'Add ingredients to prompt window', 'Add ingredients'])) || (await inPage(tabId, findByIcon, ['add'], 'prompt'));
-  if (!add) throw new Error('No encontré el botón para añadir el personaje en Flow.');
+  if (!add) return false;
   await click(tabId, add);
   await sleep(1200);
-  if (!(await inPage(tabId, clickUpload))) throw new Error('No encontré «Subir archivo multimedia» en Flow.');
-  const t0 = Date.now();
-  while (Date.now() - t0 < 25000) {
-    await sleep(1000);
-    if ((await inPage(tabId, chipCount)) > before) break;
-  }
+  if (!(await inPage(tabId, clickUpload))) { await pressEscape(tabId); return false; }
+  for (let t0 = Date.now(); Date.now() - t0 < 25000;) { await sleep(1000); if ((await inPage(tabId, chipCount)) > before) break; }
   const close = await inPage(tabId, closeDialog);
-  if (close) await click(tabId, close);
-  else await pressEscape(tabId);
-  if ((await inPage(tabId, chipCount)) <= before) throw new Error('El personaje no se adjuntó en Flow.');
+  if (close) await click(tabId, close); else await pressEscape(tabId);
+  return (await inPage(tabId, chipCount)) > before;
+}
+
+/** Referencias del trabajo: estilo visual (siempre que exista) y personaje (en las escenas donde aparece). */
+async function attachRefs(tabId, job) {
+  const { refs } = job.refs !== undefined ? await api(`/api/extension/jobs/${job.id}/refs`) : { refs: [await api(`/api/extension/jobs/${job.id}/character`)] };
+  await inPage(tabId, clearChips);
+  await sleep(300);
+  const names = [];
+  for (const ref of refs) {
+    if (!(await attachOne(tabId, ref))) throw new Error(`No se pudo adjuntar la referencia de ${ref.kind === 'style' ? 'estilo' : 'personaje'} en Flow.`);
+    names.push(ref.kind === 'style' ? 'estilo' : 'personaje');
+  }
+  return names;
 }
 
 async function runJob(job) {
-  await setStatus(`Generando escena ${job.scene}/${job.total} de «${job.project}»`);
-  await log(`Escena ${job.scene}/${job.total} · ${job.project}`);
+  const what = job.scene === 0 ? 'Diseño del personaje' : `Escena ${job.scene}/${job.total}`;
+  await setStatus(`${what} de «${job.project}»`);
+  await log(`${what} · ${job.project}`);
   let tabId = null;
   try {
     const tab = await flowTab();
@@ -357,7 +364,7 @@ async function runJob(job) {
     await log(`Pestaña de Flow lista (${tab.url.slice(0, 60)})`);
     await ensureSettings(tabId, job.aspect);
     await log('Ajustes: Imagen · ' + job.aspect + ' · x1');
-    if (job.hasCharacter) { await attachCharacter(tabId, job); await log('Personaje adjuntado'); }
+    if (job.refs || job.hasCharacter) { const n = await attachRefs(tabId, job); await log(`Referencias adjuntadas: ${n.join(' y ')}`); }
     if (!(await inPage(tabId, typePrompt, job.prompt))) throw new Error('No pude escribir el prompt en Flow.');
     await log('Prompt escrito; iniciando generación');
     const before = await inPage(tabId, tileSources);
@@ -387,9 +394,9 @@ async function runJob(job) {
     await log(`Imagen recibida de Flow: «${(res.label || '').slice(0, 60)}»`);
     const c = await cfg();
     await chrome.storage.local.set({ done: c.done + 1 });
-    await log(`✓ Escena ${job.scene} lista`);
+    await log(`✓ ${what}: lista`);
   } catch (err) {
-    await log(`✗ Escena ${job.scene}: ${err.message}`);
+    await log(`✗ ${what}: ${err.message}`);
     const c = await cfg();
     await chrome.storage.local.set({ failed: c.failed + 1 });
     await api(`/api/extension/jobs/${job.id}/result`, { method: 'POST', body: JSON.stringify({ error: err.message, retry: err.retry !== false }) }).catch(() => {});

@@ -28,7 +28,7 @@ const STYLE_EN = {
 const IMG_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
 const sniff = (b) => (b[0] === 0x89 && b[1] === 0x50 ? 'image/png' : b[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg'
   : b.slice(0, 4).toString() === 'RIFF' && b.slice(8, 12).toString() === 'WEBP' ? 'image/webp' : null);
-const FILES = /^(character\.(png|jpg|webp)|images\/scene_\d{2}\.(png|jpg|webp)|voice\.mp3|video\.mp4|thumb\.jpg|captions\.srt)$/;
+const FILES = /^(character\.(png|jpg|webp)|style\.(png|jpg|webp)|images\/scene_\d{2}\.(png|jpg|webp)|voice\.mp3|video\.mp4|thumb\.jpg|captions\.srt)$/;
 const pad = (n) => String(n).padStart(2, '0');
 
 export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, HttpError, readJson, log = console }) {
@@ -100,9 +100,20 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
   }
   const noteText = (ws, id, who) => patchData(ws, id, (d) => { d.textModel = who; return d; });
   /** El personaje solo se adjunta en las escenas donde aparece («the main character»); así no se «disfraza» a otros sujetos. */
-  const usesCharacter = (d, sc) => Boolean(d.settings?.character) && /main character/i.test(sc?.prompt || '');
+  const usesCharacter = (d, sc) => Boolean(d.settings?.character || d.character?.needed) && /main character/i.test(sc?.prompt || '');
+  const needsCharacterImage = (d) => Boolean(d.character?.needed && !d.settings?.character);
+  const characterPrompt = (d) => [styleOf(d), d.settings?.styleRef ? 'Match the art style, colors and lighting of the style reference image' : '',
+    `Character design: ${d.character?.description || 'the main character of the story'}`, 'full body, standing, front three-quarter view, friendly expression, plain light background, centered, no text, no logos'].filter(Boolean).join('. ');
+  /** Imágenes que acompañan a cada generación: estilo (siempre) y personaje (solo donde aparece). Escena 0 = diseño del personaje. */
+  async function refsFor(id, d, n) {
+    const out = [];
+    const add = async (kind, ref) => { try { out.push({ kind, name: `${kind === 'style' ? 'estilo' : 'personaje'}-${id}-${ref.v || 0}.${ref.file.split('.').pop()}`, mime: ref.mime, data: (await readFile(fileOf(id, ref.file))).toString('base64') }); } catch { /* borrada */ } };
+    if (d.settings?.styleRef) await add('style', d.settings.styleRef);
+    if (n > 0 && d.settings?.character && usesCharacter(d, d.scenes?.[n - 1])) await add('character', d.settings.character);
+    return out;
+  }
   const styleOf = (d) => (d.settings?.style === 'Personalizado' ? (d.settings?.customStyle || '') : STYLE_EN[d.settings?.style] || STYLE_EN['Caricatura 3D estilo Pixar']);
-  const fullPrompt = (d, sc) => [sc.prompt.toLowerCase().includes(styleOf(d).toLowerCase().slice(0, 18)) ? '' : styleOf(d), sc.prompt, usesCharacter(d, sc) ? 'The main character must look exactly like the character in the reference image.' : '', `Aspect ratio ${d.settings?.aspect || '16:9'}. No text, no letters, no logos, no watermarks.`]
+  const fullPrompt = (d, sc) => [sc.prompt.toLowerCase().includes(styleOf(d).toLowerCase().slice(0, 18)) ? '' : styleOf(d), d.settings?.styleRef ? 'Match the art style, colors and lighting of the style reference image' : '', sc.prompt, usesCharacter(d, sc) ? 'The main character must look exactly like the character in the reference image.' : '', `Aspect ratio ${d.settings?.aspect || '16:9'}. No text, no letters, no logos, no watermarks.`]
     .filter(Boolean).join('. ').replace(/\.\./g, '.');
 
   // ── Proyectos ───────────────────────────────────────────────────────────────
@@ -170,20 +181,45 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
   });
 
   // ── Personaje de referencia ─────────────────────────────────────────────────
-  route('POST', '/api/studio/projects/:id/character', async ({ req, params, session }) => {
-    const ws = session.workspace.id;
-    const p = await projectOf(ws, params.id);
-    const body = await readJson(req, { max: 8 * 1024 * 1024 });
-    if (body.remove) return view(ws, await patchData(ws, p.id, (d) => { delete d.settings.character; return d; }));
-    const buf = Buffer.from(String(body.data || '').replace(/^data:[^,]+,/, ''), 'base64');
+  /** Guarda una imagen de referencia: «style» (estilo visual del video) o «character» (personaje). */
+  async function saveRef(ws, id, kind, buf, extra = {}) {
     const mime = sniff(buf);
     if (!mime) throw new HttpError(400, 'Sube una imagen PNG, JPG o WEBP.');
-    if (buf.length > 5 * 1024 * 1024) throw new HttpError(400, 'La imagen pesa más de 5 MB.');
-    await mkdir(dirOf(p.id), { recursive: true });
-    const rel = `character.${IMG_EXT[mime]}`;
-    for (const e of Object.values(IMG_EXT)) await rm(fileOf(p.id, `character.${e}`), { force: true });
-    await writeFile(fileOf(p.id, rel), buf);
-    return view(ws, await patchData(ws, p.id, (d) => { d.settings = { ...(d.settings || {}), character: { file: rel, mime, name: String(body.name || '').slice(0, 60) } }; return d; }));
+    if (buf.length > 8 * 1024 * 1024) throw new HttpError(400, 'La imagen pesa más de 8 MB.');
+    await mkdir(dirOf(id), { recursive: true });
+    const base = kind === 'style' ? 'style' : 'character';
+    for (const e of Object.values(IMG_EXT)) await rm(fileOf(id, `${base}.${e}`), { force: true });
+    const rel = `${base}.${IMG_EXT[mime]}`;
+    await writeFile(fileOf(id, rel), buf);
+    return patchData(ws, id, (d) => {
+      d.settings = { ...(d.settings || {}), [kind === 'style' ? 'styleRef' : 'character']: { file: rel, mime, v: Date.now(), ...extra } };
+      if (kind === 'character') delete d.video;
+      return d;
+    });
+  }
+  for (const kind of ['character', 'style']) {
+    route('POST', `/api/studio/projects/:id/${kind}`, async ({ req, params, session }) => {
+      const ws = session.workspace.id;
+      const p = await projectOf(ws, params.id);
+      const body = await readJson(req, { max: 12 * 1024 * 1024 });
+      if (body.remove) return view(ws, await patchData(ws, p.id, (d) => { delete d.settings[kind === 'style' ? 'styleRef' : 'character']; return d; }));
+      const buf = Buffer.from(String(body.data || '').replace(/^data:[^,]+,/, ''), 'base64');
+      return view(ws, await saveRef(ws, p.id, kind, buf, kind === 'character' ? { name: String(body.name || p.data?.character?.name || '').slice(0, 60), source: 'manual' } : {}));
+    });
+  }
+  // Datos del personaje automático (nombre y descripción) editables por el equipo.
+  route('PUT', '/api/studio/projects/:id/character-info', async ({ req, params, session }) => {
+    const ws = session.workspace.id;
+    const p = await projectOf(ws, params.id);
+    const b = await readJson(req);
+    return view(ws, await patchData(ws, p.id, (d) => {
+      const prev = d.character || {};
+      const description = String(b.description ?? prev.description ?? '').slice(0, 800);
+      d.character = { needed: b.needed !== undefined ? Boolean(b.needed) : prev.needed !== false && Boolean(description), name: String(b.name ?? prev.name ?? '').slice(0, 60), description };
+      // Si cambió la descripción, el personaje automático se vuelve a diseñar.
+      if (description !== prev.description && d.settings?.character?.source === 'auto') delete d.settings.character;
+      return d;
+    }));
   });
 
   // ── 2. Guion nuevo a partir de la referencia ────────────────────────────────
@@ -228,19 +264,29 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
       const parts = parseOwnScript(script.text).scenes.map((s) => s.narration);
       if (parts.length < 2) throw new Error('El guion es muy corto para dividirlo en escenas.');
       const d0 = (await store.getProject(ws, p.id)).data;
-      const hasChar = Boolean(d0.settings?.character);
+      const manualChar = d0.settings?.character?.source === 'manual';
       const r = await claude(ws, p.id, {
         maxTokens: 12000,
-        system: 'Eres director de arte. Para cada fragmento de un guion escribes el prompt de UNA imagen que lo ilustra, para un generador de imágenes (Nano Banana / Gemini).',
-        prompt: `Estilo visual de todo el video: ${styleOf(d0)}.\n${hasChar ? `Hay un personaje principal recurrente${d0.settings.character.name ? ` llamado ${d0.settings.character.name}` : ''} (se pasa como imagen de referencia): inclúyelo en las escenas donde tenga sentido y descríbelo como "the main character" sin describir su físico.\n` : ''}` +
+        system: 'Eres director de arte. Decides si la historia necesita un personaje recurrente (un narrador, explorador o protagonista que aparezca en varias escenas, como en los canales de caricaturas) y escribes el prompt de UNA imagen por cada fragmento del guion, para un generador de imágenes (Nano Banana / Gemini).',
+        prompt: `Estilo visual de todo el video: ${styleOf(d0)}.${d0.settings?.styleRef ? ' Además hay una imagen de referencia de estilo que se adjunta a cada imagen.' : ''}\n` +
+          (manualChar ? `El equipo ya subió un personaje principal${d0.character?.name ? ` llamado ${d0.character.name}` : ''}: úsalo (needed: true).\n` : '') +
           `Título: ${script.title || ''}\n\nFragmentos (${parts.length}):\n${parts.map((t, i) => `${i + 1}. ${t}`).join('\n')}\n\n` +
-          `Para CADA fragmento, en el mismo orden y exactamente ${parts.length}, un prompt en INGLÉS de 25 a 60 palabras: sujeto, acción, entorno, encuadre e iluminación, coherente con el estilo. Sin texto en la imagen.\n` +
-          'Devuelve: {"prompts": ["..."]}'
+          '1) "character": si un personaje recurrente hace la historia más atractiva y coherente, needed=true, un nombre corto en español y su descripción visual en INGLÉS (edad, complexión, cara, pelo, ropa, colores, accesorios), coherente con el estilo. Si el video funciona mejor sin personaje (solo animales, lugares u objetos), needed=false.\n' +
+          `2) "prompts": para CADA fragmento, en el mismo orden y exactamente ${parts.length}, un prompt en INGLÉS de 25 a 60 palabras: sujeto, acción, entorno, encuadre e iluminación. Cuando aparezca el personaje escribe literalmente "the main character" (sin describir su físico, eso lo da la imagen de referencia). No pongas el estilo en cada prompt. Sin texto en la imagen.\n` +
+          'Devuelve: {"character": {"needed": true, "name": "...", "description": "..."}, "prompts": ["..."]}'
       });
       const prompts = Array.isArray(r.prompts) ? r.prompts.map((x) => String(x || '').trim()) : [];
-      if (prompts.length !== parts.length || prompts.some((x) => !x)) throw new Error(`Claude devolvió ${prompts.length} prompts para ${parts.length} escenas. Intenta de nuevo.`);
+      if (prompts.length !== parts.length || prompts.some((x) => !x)) throw new Error(`Se recibieron ${prompts.length} prompts para ${parts.length} escenas. Intenta de nuevo.`);
+      const ch = r.character && typeof r.character === 'object' ? r.character : {};
+      const character = { needed: manualChar || (ch.needed === true && Boolean(String(ch.description || '').trim())), name: String(ch.name || d0.character?.name || '').slice(0, 60), description: String(ch.description || '').slice(0, 800) };
       await store.cancelFlowJobs(ws, p.id);
-      await patchData(ws, p.id, (d) => { d.scenes = parts.map((text, i) => ({ n: i + 1, text, prompt: prompts[i], image: null })); delete d.voice; delete d.video; return d; });
+      await patchData(ws, p.id, (d) => {
+        d.scenes = parts.map((text, i) => ({ n: i + 1, text, prompt: prompts[i], image: null }));
+        d.character = character;
+        if (d.settings?.character?.source === 'auto' || (!character.needed && !manualChar)) delete d.settings.character; // se diseña de nuevo para esta historia
+        delete d.voice; delete d.video;
+        return d;
+      });
     });
   });
 
@@ -253,21 +299,36 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
     if (!scenes.length) throw new HttpError(400, 'Primero genera los prompts (paso 3).');
     const only = Array.isArray(b.scenes) ? b.scenes.map(Number).filter((n) => scenes[n - 1]) : null;
     const targets = (only || scenes.map((s) => s.n)).filter((n) => b.all || only || !scenes[n - 1].image);
-    if (!targets.length) throw new HttpError(400, 'Todas las escenas ya tienen imagen. Elige «Rehacer» en la que quieras cambiar.');
+    if (b.redoCharacter) {
+      if (!p.data?.character?.needed && !p.data?.settings?.character) throw new HttpError(400, 'Este video no tiene personaje.');
+      await patchData(ws, p.id, (d) => { if (d.settings?.character) delete d.settings.character; d.character = { ...(d.character || {}), needed: true }; return d; });
+      p.data = (await store.getProject(ws, p.id)).data;
+    }
+    if (!targets.length && !b.redoCharacter) throw new HttpError(400, 'Todas las escenas ya tienen imagen. Elige «Rehacer» en la que quieras cambiar.');
     const engine = b.engine === 'gemini' ? 'gemini' : (p.data?.settings?.imageEngine || 'flow');
+    const needChar = needsCharacterImage(p.data) || b.redoCharacter === true;
     if (engine === 'flow') {
       if (!(await store.listExtensionTokens(ws)).length) throw new HttpError(409, 'Conecta la extensión de Chrome (botón «Extensión de Flow») para generar en Google Flow.');
-      await store.queueFlowJobs(ws, p.id, targets.map((n) => ({ scene: n, prompt: fullPrompt(p.data, scenes[n - 1]) })));
+      // El personaje (escena 0) va primero: las escenas donde aparece esperan a que exista su imagen.
+      const items = [...(needChar ? [{ scene: 0, prompt: characterPrompt(p.data) }] : []), ...targets.map((n) => ({ scene: n, prompt: fullPrompt(p.data, scenes[n - 1]) }))];
+      await store.queueFlowJobs(ws, p.id, items);
       return view(ws, await store.getProject(ws, p.id));
     }
     const gkey = await key(ws, 'google_ai', 'Google AI (Gemini)');
     return task(ws, p, `Generando ${targets.length} imágenes con Gemini`, async () => {
       await mkdir(path.join(dirOf(p.id), 'images'), { recursive: true });
-      const d = (await store.getProject(ws, p.id)).data;
-      const refs = d.settings?.character ? [{ kind: 'Personaje', mime: d.settings.character.mime, data: (await readFile(fileOf(p.id, d.settings.character.file))).toString('base64') }] : [];
+      let d = (await store.getProject(ws, p.id)).data;
+      if (needChar) {
+        const raw = fileOf(p.id, 'character_raw.png');
+        await C.geminiImage(f, gkey, { prompt: characterPrompt(d), out: raw, references: await refsFor(p.id, d, 0), aspectRatio: '1:1' });
+        await store.updateProject(ws, p.id, { costDelta: PRICES.geminiImage });
+        await saveRef(ws, p.id, 'character', await readFile(raw), { name: d.character?.name || '', source: 'auto' });
+        await rm(raw, { force: true });
+        d = (await store.getProject(ws, p.id)).data;
+      }
       for (const n of targets) {
         const raw = fileOf(p.id, `images/scene_${pad(n)}.png`);
-        await C.geminiImage(f, gkey, { prompt: fullPrompt(d, d.scenes[n - 1]), out: raw, references: usesCharacter(d, d.scenes[n - 1]) ? refs : [], aspectRatio: d.settings?.aspect || '16:9' });
+        await C.geminiImage(f, gkey, { prompt: fullPrompt(d, d.scenes[n - 1]), out: raw, references: await refsFor(p.id, d, n), aspectRatio: d.settings?.aspect || '16:9' });
         await store.updateProject(ws, p.id, { costDelta: PRICES.geminiImage });
         await saveSceneImage(ws, p.id, n, await readFile(raw), 'gemini');
       }
@@ -275,6 +336,7 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
   });
 
   async function saveSceneImage(ws, id, n, buf, source) {
+    if (n === 0) { const pr = await store.getProject(ws, id); return saveRef(ws, id, 'character', buf, { name: pr.data?.character?.name || '', source: 'auto' }); }
     const mime = sniff(buf);
     if (!mime) throw new HttpError(400, 'La imagen no es PNG, JPG ni WEBP.');
     await mkdir(path.join(dirOf(id), 'images'), { recursive: true });
@@ -460,7 +522,7 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
     return { stream: true };
   });
 
-  return { saveSceneImage, fullPrompt, usesCharacter, dirOf, fileOf, readdir };
+  return { saveSceneImage, fullPrompt, usesCharacter, refsFor, needsCharacterImage, dirOf, fileOf, readdir };
 }
 
 /** Paso en el que va el video (para la lista). */

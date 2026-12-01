@@ -87,6 +87,13 @@
       <label>Formato<select id="st-aspect"><option value="16:9" ${s.aspect !== '9:16' ? 'selected' : ''}>16:9 · YouTube</option><option value="9:16" ${s.aspect === '9:16' ? 'selected' : ''}>9:16 · Shorts</option></select></label>
       ${s.style === 'Personalizado' ? `<label class="wide">Estilo personalizado (en inglés)<input id="st-customstyle" maxlength="500" value="${esc(s.customStyle || '')}" placeholder="e.g. retro comic book, halftone dots"></label>` : ''}
     </div>
+    ${d.scenes?.length ? `<div class="st-box st-charinfo"><h3>Personaje de la historia</h3>
+      ${d.character?.needed || s.character ? `<label>Nombre<input id="st-charname" maxlength="60" value="${esc(d.character?.name || '')}"></label>
+        <label>Cómo se ve (en inglés, para el generador)<textarea id="st-chardesc" rows="3" maxlength="800">${esc(d.character?.description || '')}</textarea></label>
+        <div class="gd-flex">${ui().button('Guardar personaje', 'st-charinfo')}${ui().button('Sin personaje', 'st-charnone')}</div>
+        <p class="gd-note">Se diseña automáticamente en el paso 4 (primera imagen) y se usa en las escenas donde aparece «the main character».</p>`
+      : `<p class="gd-note">La IA decidió que esta historia funciona mejor sin personaje recurrente.</p><div class="gd-flex">${ui().button('Agregar un personaje', 'st-charadd')}</div>`}
+    </div>` : ''}
     ${d.scenes?.length ? `<form id="st-f3" class="st-prompts">${d.scenes.map((sc) => `<div class="st-prompt"><b>${sc.n}</b><div><p>${esc(sc.text)}</p><textarea name="p${sc.n}" rows="3" maxlength="1500">${esc(sc.prompt)}</textarea></div></div>`).join('')}
       <p class="gd-error" role="alert"></p><div class="gd-flex"><button class="gd-action" type="submit">Guardar y pasar a las imágenes →</button></div></form>` : '<p class="gd-note">Todavía no hay prompts. Pulsa «Generar prompts».</p>'}`; };
 
@@ -110,9 +117,21 @@
     <div class="gd-panelhead"><div><h2>4 · Imágenes</h2><p>Como en la extensión de Flow: personaje de referencia, una imagen por prompt, e «Iniciar». ${ready}/${sc.length} listas.</p></div></div>
     ${sc.length ? `<div class="st-flow">
       <aside class="st-flowside">
-        <div class="st-box"><h3>Personaje de referencia</h3>
-          ${s.character ? `<img class="st-char" alt="Personaje" src="${file(s.character.file, cur.project.updatedAt)}"><div class="gd-flex">${ui().button('Quitar', 'st-char-remove')}</div>` : '<p class="gd-note">Sube la imagen de tu personaje para que salga igual en todas las escenas (como «el hombrecillo»).</p>'}
-          <label class="gd-button st-upl">${s.character ? 'Cambiar imagen' : 'Subir personaje'}<input id="st-charfile" type="file" accept="image/png,image/jpeg,image/webp" hidden></label>
+        <div class="st-box"><h3>Estilo visual de referencia</h3>
+          ${s.styleRef ? `<img class="st-char" alt="Referencia de estilo" src="${file(s.styleRef.file, s.styleRef.v)}"><div class="gd-flex">${ui().button('Quitar', 'st-style-remove')}</div>` : '<p class="gd-note">Opcional: sube una imagen con el estilo que buscas (colores, trazo, iluminación). Se adjunta a cada imagen del video.</p>'}
+          <label class="gd-button st-upl">${s.styleRef ? 'Cambiar referencia' : 'Subir o agregar referencia'}<input id="st-stylefile" type="file" accept="image/png,image/jpeg,image/webp" hidden></label>
+        </div>
+        <div class="st-box"><h3>Personaje${d.character?.name ? ` · ${esc(d.character.name)}` : ''}</h3>
+          ${(() => {
+            const cj = jobOf(0);
+            const busyChar = cj && ['pending', 'claimed'].includes(cj.status);
+            if (s.character) return `<img class="st-char" alt="Personaje" src="${file(s.character.file, s.character.v)}"><p class="gd-note">${s.character.source === 'auto' ? 'Diseñado automáticamente según la historia.' : 'Personaje subido por el equipo.'}</p><div class="gd-flex">${ui().button('Rehacer personaje', 'st-char-redo')}</div>`;
+            if (busyChar) return `<div class="st-ph">${cj.status === 'claimed' ? 'Diseñando el personaje en Flow…' : 'En cola: se diseña primero'}</div>`;
+            if (cj?.status === 'failed') return `<p class="gd-error">No se pudo diseñar: ${esc(cj.error || '')}</p><div class="gd-flex">${ui().button('Reintentar', 'st-char-redo')}</div>`;
+            if (d.character?.needed) return `<p class="gd-note">Se creará automáticamente al pulsar «Iniciar»: ${esc((d.character.description || '').slice(0, 140))}${(d.character.description || '').length > 140 ? '…' : ''}</p>`;
+            return '<p class="gd-note">Esta historia no lleva personaje recurrente (lo decidió la IA en el paso 3; puedes cambiarlo ahí).</p>';
+          })()}
+          <label class="gd-button st-upl">Subir el mío<input id="st-charfile" type="file" accept="image/png,image/jpeg,image/webp" hidden></label>
         </div>
         <div class="st-box"><h3>Ajustes</h3>
           <p class="gd-note">Formato ${esc(s.aspect || '16:9')} · 1 imagen por prompt · estilo «${esc(s.style || '')}»</p>
@@ -205,6 +224,11 @@
     else if (a === 'st-img') act(() => gd.api.post(`/api/studio/projects/${pid()}/images`, { scenes: [Number(arg)] }));
     else if (a === 'st-cancel') act(() => gd.api.post(`/api/studio/projects/${pid()}/cancel`, {}), 'Detenido.');
     else if (a === 'st-char-remove') act(() => gd.api.post(`/api/studio/projects/${pid()}/character`, { remove: true }));
+    else if (a === 'st-style-remove') act(() => gd.api.post(`/api/studio/projects/${pid()}/style`, { remove: true }));
+    else if (a === 'st-char-redo') act(() => gd.api.post(`/api/studio/projects/${pid()}/images`, { redoCharacter: true, scenes: [] }), cur.project.data.settings?.imageEngine === 'gemini' ? null : 'Se diseñará otra vez el personaje.');
+    else if (a === 'st-charinfo') act(() => gd.api.put(`/api/studio/projects/${pid()}/character-info`, { name: document.getElementById('st-charname').value, description: document.getElementById('st-chardesc').value, needed: true }), 'Personaje guardado.');
+    else if (a === 'st-charnone') act(() => gd.api.put(`/api/studio/projects/${pid()}/character-info`, { needed: false }), 'Este video irá sin personaje.');
+    else if (a === 'st-charadd') act(() => gd.api.put(`/api/studio/projects/${pid()}/character-info`, { needed: true, name: 'Protagonista', description: 'A friendly narrator character that fits the story' }));
     else if (a === 'st-voice') { const v = document.getElementById('st-voice')?.value; if (v && v !== cur.project.data.settings?.voiceId) await patchP({ settings: { voiceId: v } }).catch(() => {}); act(() => gd.api.post(`/api/studio/projects/${pid()}/voice`, {})); }
     else if (a === 'st-render') { await patchP({ settings: { music: document.getElementById('st-music').checked } }).catch(() => {}); act(() => gd.api.post(`/api/studio/projects/${pid()}/render`, {})); }
     else if (a === 'st-publish') { if (confirm('Se subirá el video a YouTube en privado. ¿Continuar?')) act(() => gd.api.post(`/api/studio/projects/${pid()}/publish`, {})); }
@@ -250,12 +274,13 @@
     else if (t.id === 'st-style' || t.id === 'st-aspect') { await saveStyle().catch((err) => gd.notify(err.message)); gd.render(); }
     else if (t.id === 'st-engine') act(() => patchP({ settings: { imageEngine: t.value } }));
     else if (t.id === 'st-voice') act(() => patchP({ settings: { voiceId: t.value } }));
-    else if (t.id === 'st-charfile' || t.dataset?.scene) {
+    else if (t.id === 'st-charfile' || t.id === 'st-stylefile' || t.dataset?.scene) {
       const fl = t.files?.[0];
       if (!fl) return;
       if (fl.size > 8 * 1024 * 1024) return gd.notify('La imagen pesa más de 8 MB.');
       const data = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = rej; r.readAsDataURL(fl); });
-      if (t.id === 'st-charfile') act(() => gd.api.post(`/api/studio/projects/${pid()}/character`, { data, name: '' }), 'Personaje listo.');
+      if (t.id === 'st-charfile') act(() => gd.api.post(`/api/studio/projects/${pid()}/character`, { data }), 'Personaje listo.');
+      else if (t.id === 'st-stylefile') act(() => gd.api.post(`/api/studio/projects/${pid()}/style`, { data }), 'Referencia de estilo lista.');
       else act(() => gd.api.post(`/api/studio/projects/${pid()}/images/${t.dataset.scene}/upload`, { data }), 'Imagen subida.');
     }
   });

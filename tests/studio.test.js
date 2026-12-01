@@ -63,7 +63,7 @@ for (const [label, makeStore] of stores) test(`estudio de punta a punta (${label
       const sys = gem ? body.systemInstruction.parts[0].text : body.system, msg = gem ? body.contents[0].parts[0].text : body.messages[0].content;
       let out;
       if (/guionista/.test(sys)) { assert.match(msg, /Transcripción del video de referencia/); out = { title: 'Las 4 criaturas que nos ven como comida', text: guion, newFacts: ['Dato A', 'Dato B', 'Dato C'] }; }
-      else if (/director de arte/.test(sys)) { const n = Number(/Fragmentos \((\d+)\)/.exec(msg)[1]); assert.match(msg, /main character/); out = { prompts: Array.from({ length: n }, (_, i) => `The main character in scene ${i + 1}, jungle, cinematic light`) }; }
+      else if (/director de arte/.test(sys)) { const n = Number(/Fragmentos \((\d+)\)/.exec(msg)[1]); out = { character: { needed: true, name: 'Explorador', description: 'A short cheerful explorer with a safari hat and green vest' }, prompts: Array.from({ length: n }, (_, i) => (i === 1 ? `A polar bear on the ice, scene ${i + 1}` : `The main character in scene ${i + 1}, jungle, cinematic light`)) }; }
       else if (/especialista en YouTube/.test(sys)) out = { title: 'Las 4 criaturas <que nos cazan>', description: 'Descripción.', tags: ['animales'] };
       if (gem) return json(200, { candidates: [{ content: { parts: [{ text: JSON.stringify(out) }] } }], usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 600 } });
       return json(200, { content: [{ type: 'text', text: JSON.stringify(out) }], usage: { input_tokens: 1000, output_tokens: 600 } });
@@ -126,9 +126,11 @@ for (const [label, makeStore] of stores) test(`estudio de punta a punta (${label
   assert.equal(v.project.data.script.similarity, 0);
   assert.equal(v.project.data.textModel, noCredit ? 'Gemini (Claude sin saldo)' : 'Claude');
 
-  // Personaje de referencia (antes de los prompts, para que los mencione)
+  // Memoria: personaje subido por el equipo. Postgres: personaje automático + referencia de estilo.
+  const auto = noCredit;
   assert.equal((await call('POST', `/api/studio/projects/${id}/character`, { data: 'no-es-imagen' })).status, 400);
-  await call('POST', `/api/studio/projects/${id}/character`, { data: img.toString('base64'), name: 'Archivista' });
+  if (!auto) await call('POST', `/api/studio/projects/${id}/character`, { data: img.toString('base64'), name: 'Archivista' });
+  else assert.equal((await call('POST', `/api/studio/projects/${id}/style`, { data: img.toString('base64') })).status, 200);
 
   // 3. Prompts
   await call('POST', `/api/studio/projects/${id}/prompts`, {});
@@ -146,16 +148,28 @@ for (const [label, makeStore] of stores) test(`estudio de punta a punta (${label
   assert.equal((await call('GET', '/api/extension/ping', undefined, { Authorization: 'Bearer gdx_malamalamalamalamalamala' })).status, 401);
   assert.equal((await call('GET', '/api/extension/ping', undefined, extH)).data.workspace, 'Panel');
   v = (await call('POST', `/api/studio/projects/${id}/images`, {})).data;
-  assert.equal(v.jobs.filter((j) => j.status === 'pending').length, scenes.length);
+  assert.equal(v.jobs.filter((j) => j.status === 'pending').length, scenes.length + (noCredit ? 1 : 0));
+  if (auto) assert.equal(v.jobs[0].scene, 0, 'el personaje se diseña primero');
+  assert.equal(v.project.data.character.needed, true);
   let first = true;
   for (;;) {
     const { job } = (await call('POST', '/api/extension/next', {}, extH)).data;
     if (!job) break;
     assert.match(job.prompt, /^3D animated cartoon, Pixar-like style/);
-    assert.match(job.prompt, /reference image/);
-    assert.equal(job.hasCharacter, true);
-    const ch = (await call('GET', `/api/extension/jobs/${job.id}/character`, undefined, extH)).data;
-    assert.equal(ch.mime, 'image/png');
+    const { refs } = (await call('GET', `/api/extension/jobs/${job.id}/refs`, undefined, extH)).data;
+    if (job.scene === 0) {
+      assert.match(job.prompt, /Character design: A short cheerful explorer/);
+      assert.deepEqual(refs.map((x) => x.kind), ['style']);
+      assert.equal(job.aspect, '1:1');
+    } else if (job.scene === 2) {
+      assert.equal(job.hasCharacter, false, 'el oso no lleva al personaje');
+      assert.deepEqual(refs.map((x) => x.kind), auto ? ['style'] : []);
+    } else {
+      assert.match(job.prompt, /reference image/);
+      assert.equal(job.hasCharacter, true);
+      assert.deepEqual(refs.map((x) => x.kind), auto ? ['style', 'character'] : ['character']);
+      if (auto) assert.equal((await store.getProject(ws, id)).data.settings.character.source, 'auto');
+    }
     if (first) { first = false; assert.equal((await call('POST', `/api/extension/jobs/${job.id}/result`, { error: 'Flow tardó', retry: true }, extH)).data.retry, true); continue; }
     assert.equal((await call('POST', `/api/extension/jobs/${job.id}/result`, { image: 'data:image/png;base64,' + img.toString('base64') }, extH)).status, 200);
   }
