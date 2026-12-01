@@ -158,7 +158,7 @@
       <label>Voz<select id="st-voice" ${!voices ? 'disabled' : ''}>${!voices ? '<option>Cargando voces…</option>' : voices.voices.map((x) => `<option value="${esc(x.id)}" ${x.id === sel ? 'selected' : ''}>${esc(x.name)}${x.labels?.accent ? ' · ' + esc(x.labels.accent) : ''}${x.category === 'cloned' ? ' · tu voz' : ''}</option>`).join('')}</select></label>
       <div>${v?.preview ? `<p class="gd-note">Muestra de la voz:</p><audio controls preload="none" src="${esc(v.preview)}"></audio>` : ''}</div>
       ${voices?.error ? `<p class="gd-error wide">${esc(voices.error)}</p>` : ''}
-      <div class="wide gd-flex"><button class="gd-action" type="button" data-act="st-voice" ${busy() || !d.scenes?.length ? 'disabled' : ''}>${d.voice ? 'Volver a narrar' : 'Generar voz'}</button></div>
+      <div class="wide gd-flex"><button class="gd-action" type="button" data-act="st-voice" ${cur.project.status === 'working' || !d.scenes?.length ? 'disabled' : ''}>${d.voice ? 'Volver a narrar' : 'Generar voz'}</button></div>${cur.jobs.some((j) => ['pending', 'claimed'].includes(j.status)) ? '<p class="gd-note wide">Puedes narrar mientras Flow termina las imágenes: la voz no depende de ellas.</p>' : ''}
       ${d.voice ? `<div class="wide"><p class="gd-note">Narración de ${Math.floor(d.voice.seconds / 60)}:${String(Math.round(d.voice.seconds % 60)).padStart(2, '0')} min</p><audio controls src="${file('voice.mp3', d.voice.v)}"></audio>
         <div class="gd-flex" style="margin-top:12px"><button class="gd-button" type="button" data-act="st-step:6">Siguiente: video →</button></div></div>` : ''}
     </div>`;
