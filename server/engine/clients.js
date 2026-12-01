@@ -218,25 +218,38 @@ export async function stockClip(f, { provider, key, query, out, minSeconds = 5 }
 }
 
 // ── Gemini texto ───────────────────────────────────────────────────────────────
-/** Modelo de texto de Gemini: el «flash» más nuevo (barato y rápido). */
-export async function geminiTextModel(f, key) {
+/** Modelos de texto de Gemini «flash», del más nuevo al más viejo (si uno está saturado se usa el siguiente). */
+export async function geminiTextModels(f, key) {
   const all = (await geminiModels(f, key).catch(() => [])).map((n) => n.replace(/^models\//, ''))
     .filter((n) => /^gemini-/.test(n) && /flash/.test(n) && !/image|tts|audio|live|embed|thinking|exp|lite/.test(n));
   const ver = (n) => Number(/gemini-(\d+(?:\.\d+)?)/.exec(n)?.[1]) || 0;
-  return all.sort((a, b) => ver(b) - ver(a) || (/preview/.test(a) ? 1 : 0) - (/preview/.test(b) ? 1 : 0))[0] || 'gemini-2.5-flash';
+  const sorted = all.sort((a, b) => ver(b) - ver(a) || (/preview/.test(a) ? 1 : 0) - (/preview/.test(b) ? 1 : 0));
+  return sorted.length ? sorted.slice(0, 4) : ['gemini-2.5-flash'];
 }
+export const geminiTextModel = async (f, key) => (await geminiTextModels(f, key))[0];
 
-export async function geminiJson(f, key, { system, prompt, maxTokens = 8000 }) {
-  const model = await geminiTextModel(f, key);
-  const body = await json(await f(`${GEMINI}/models/${model}:generateContent`, {
-    method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: { responseMimeType: 'application/json', maxOutputTokens: Math.max(maxTokens, 8192), temperature: 0.8 } }),
-    signal: T(240000)
-  }), 'Gemini');
-  const text = (body.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
-  if (!text) throw new ProviderError(`Gemini no devolvió texto${body.candidates?.[0]?.finishReason ? ' (' + body.candidates[0].finishReason + ')' : ''}.`, { retryable: true });
-  return { data: parseJson(text), usage: { input: body.usageMetadata?.promptTokenCount || 0, output: body.usageMetadata?.candidatesTokenCount || 0 }, model };
+export async function geminiJson(f, key, { system, prompt, maxTokens = 8000, retryDelayMs = 2500 }) {
+  const models = await geminiTextModels(f, key);
+  let last = null;
+  for (let attempt = 0; attempt < Math.max(4, models.length); attempt++) {
+    const model = models[attempt % models.length];
+    try {
+      const body = await json(await f(`${GEMINI}/models/${model}:generateContent`, {
+        method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: { responseMimeType: 'application/json', maxOutputTokens: Math.max(maxTokens, 8192), temperature: 0.8 } }),
+        signal: T(240000)
+      }), 'Gemini');
+      const text = (body.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+      if (!text) throw new ProviderError(`Gemini no devolvió texto${body.candidates?.[0]?.finishReason ? ' (' + body.candidates[0].finishReason + ')' : ''}.`, { retryable: true });
+      return { data: parseJson(text), usage: { input: body.usageMetadata?.promptTokenCount || 0, output: body.usageMetadata?.candidatesTokenCount || 0 }, model };
+    } catch (err) {
+      last = err;
+      if (!err.retryable) throw err;
+      await new Promise((r) => setTimeout(r, retryDelayMs * (attempt + 1)));
+    }
+  }
+  throw last;
 }
 
 // ── Gemini Imágenes ────────────────────────────────────────────────────────────
