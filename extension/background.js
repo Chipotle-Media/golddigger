@@ -100,6 +100,14 @@ async function click(tabId, { x, y }) {
   await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
   await sleep(400);
 }
+async function pressEnter(tabId) {
+  await attach(tabId);
+  await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+  await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  await sleep(300);
+}
+function editorText() { return (document.querySelector('.ProseMirror')?.innerText || '').trim(); }
+function focusEditorEnd() { const ed = document.querySelector('.ProseMirror'); if (!ed) return false; ed.focus(); const sel = getSelection(); sel.selectAllChildren(ed); sel.collapseToEnd(); return true; }
 async function pressEscape(tabId) {
   await attach(tabId);
   await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
@@ -356,6 +364,14 @@ async function runJob(job) {
     const go = (await inPage(tabId, findByLabel, ['Iniciar generación', 'Start generation', 'Generate', 'Create'])) || (await inPage(tabId, findByIcon, ['arrow_forward'], 'prompt'));
     if (!go) throw new Error('No encontré el botón «Iniciar generación».');
     await click(tabId, go);
+    // Si Flow no tomó el clic (el texto sigue en la barra), se reintenta con clic y luego con Enter.
+    for (let k = 0; k < 2; k++) {
+      await sleep(2500);
+      if (!(await inPage(tabId, editorText))) break;
+      if (k === 0) { const g2 = (await inPage(tabId, findByLabel, ['Iniciar generación', 'Start generation', 'Generate', 'Create'])) || (await inPage(tabId, findByIcon, ['arrow_forward'], 'prompt')); if (g2) await click(tabId, g2); }
+      else { await inPage(tabId, focusEditorEnd); await pressEnter(tabId); }
+      await log(k === 0 ? 'Reintento del clic en «Iniciar»' : 'Envío con Enter');
+    }
     const t0 = Date.now();
     let res = null;
     while (Date.now() - t0 < 240000) {
