@@ -118,7 +118,7 @@
     ${sc.length ? `<div class="st-flow">
       <aside class="st-flowside">
         <div class="st-box"><h3>Estilo visual de referencia</h3>
-          ${s.styleRef ? `<img class="st-char" alt="Referencia de estilo" src="${file(s.styleRef.file, s.styleRef.v)}"><div class="gd-flex">${ui().button('Quitar', 'st-style-remove')}</div>` : '<p class="gd-note">Opcional: sube una imagen con el estilo que buscas (colores, trazo, iluminación). Se adjunta a cada imagen del video.</p>'}
+          ${s.styleRef ? `<img class="st-char" alt="Referencia de estilo" src="${file(s.styleRef.file, s.styleRef.v)}"><p class="gd-note">${s.styleRef.description ? `Estilo detectado (se aplica a cada imagen sin copiar la referencia): ${esc(s.styleRef.description)}` : 'Analizando el estilo… se describirá con palabras al iniciar.'}</p><div class="gd-flex">${ui().button('Quitar', 'st-style-remove')}</div>` : '<p class="gd-note">Opcional: sube una imagen con el estilo que buscas (colores, trazo, iluminación). Se toma solo su estilo, sin copiar lo que aparece en ella.</p>'}
           <label class="gd-button st-upl">${s.styleRef ? 'Cambiar referencia' : 'Subir o agregar referencia'}<input id="st-stylefile" type="file" accept="image/png,image/jpeg,image/webp" hidden></label>
         </div>
         <div class="st-box"><h3>Personaje${d.character?.name ? ` · ${esc(d.character.name)}` : ''}</h3>

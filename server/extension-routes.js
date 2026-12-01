@@ -77,10 +77,14 @@ export function registerExtensionRoutes(route, { store, dataDir, studio, HttpErr
     // Una escena con el personaje espera a que el diseño del personaje (escena 0) esté listo, salvo que haya fallado.
     if (job.scene > 0 && studio.usesCharacter(p.data, p.data.scenes?.[job.scene - 1]) && !p.data.settings?.character) {
       const charJobs = (await store.listFlowJobs(t.workspaceId, p.id)).filter((j) => j.scene === 0);
-      if (charJobs.some((j) => ['pending', 'claimed'].includes(j.status))) { await store.releaseFlowJob(t.workspaceId, job.id); return { job: null, waiting: 'personaje' }; }
+      if (charJobs.some((j) => ['pending', 'claimed'].includes(j.status))) { await store.releaseFlowJob(t.workspaceId, job.id, { refund: true }); return { job: null, waiting: 'personaje' }; }
     }
+    // El prompt se arma al momento con lo último del proyecto (estilo descrito, ediciones de la escena).
+    if (p.data?.settings?.styleRef && !p.data.settings.styleRef.description && await studio.describeStyleSafe(t.workspaceId, p.id)) p = await store.getProject(t.workspaceId, p.id);
     const refs = await studio.refsFor(p.id, p.data, job.scene);
-    return { job: { id: job.id, scene: job.scene, total: p.data?.scenes?.length || 0, prompt: job.prompt, aspect: p.data?.settings?.aspect || '16:9', hasCharacter: refs.some((r) => r.kind === 'character'), refs: refs.length, kind: job.scene === 0 ? 'personaje' : 'escena', aspect: job.scene === 0 ? '1:1' : (p.data?.settings?.aspect || '16:9'), project: p.title, projectId: p.id, attempt: job.attempts } };
+    const sc = p.data?.scenes?.[job.scene - 1];
+    const prompt = job.scene === 0 ? studio.characterPrompt(p.data) : sc?.prompt ? studio.fullPrompt(p.data, sc) : job.prompt;
+    return { job: { id: job.id, scene: job.scene, total: p.data?.scenes?.length || 0, prompt, aspect: p.data?.settings?.aspect || '16:9', hasCharacter: refs.some((r) => r.kind === 'character'), refs: refs.length, kind: job.scene === 0 ? 'personaje' : 'escena', aspect: job.scene === 0 ? '1:1' : (p.data?.settings?.aspect || '16:9'), project: p.title, projectId: p.id, attempt: job.attempts } };
   }, ext);
 
   route('GET', '/api/extension/jobs/:id/character', async ({ req, params }) => {

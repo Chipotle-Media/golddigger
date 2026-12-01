@@ -102,19 +102,47 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
   /** El personaje solo se adjunta en las escenas donde aparece («the main character»); así no se «disfraza» a otros sujetos. */
   const usesCharacter = (d, sc) => Boolean(d.settings?.character || d.character?.needed) && /main character/i.test(sc?.prompt || '');
   const needsCharacterImage = (d) => Boolean(d.character?.needed && !d.settings?.character);
-  const characterPrompt = (d) => [styleOf(d), d.settings?.styleRef ? 'Use the attached style reference image ONLY for its art style, color palette, lighting and texture; do not copy its subject, composition, people or objects' : '',
+  const characterPrompt = (d) => [...styleParts(d),
     `Character design: ${d.character?.description || 'the main character of the story'}`, 'full body, standing, front three-quarter view, friendly expression, plain light background, centered, no text, no logos'].filter(Boolean).join('. ');
   /** Imágenes que acompañan a cada generación: estilo (siempre) y personaje (solo donde aparece). Escena 0 = diseño del personaje. */
   async function refsFor(id, d, n) {
     const out = [];
     const add = async (kind, ref) => { try { out.push({ kind, name: `${kind === 'style' ? 'estilo' : 'personaje'}-${id}-${ref.v || 0}.${ref.file.split('.').pop()}`, mime: ref.mime, data: (await readFile(fileOf(id, ref.file))).toString('base64') }); } catch { /* borrada */ } };
-    if (d.settings?.styleRef) await add('style', d.settings.styleRef);
+    if (d.settings?.styleRef && !d.settings.styleRef.description) await add('style', d.settings.styleRef);
     if (n > 0 && d.settings?.character && usesCharacter(d, d.scenes?.[n - 1])) await add('character', d.settings.character);
     return out;
   }
   const styleOf = (d) => (d.settings?.style === 'Personalizado' ? (d.settings?.customStyle || '') : STYLE_EN[d.settings?.style] || STYLE_EN['Caricatura 3D estilo Pixar']);
+  /**
+   * Estilo de la imagen. Si hay referencia de estilo, Gemini la describe una vez con palabras y solo se usa ese texto:
+   * adjuntar la imagen a cada escena hacía que Flow la copiara. Si no se pudo describir, se adjunta como antes.
+   */
+  const REF_ONLY = 'Use the attached style reference image ONLY for its art style, color palette, lighting and texture; do not copy its subject, composition, people or objects';
+  const styleParts = (d, sc) => {
+    const desc = d.settings?.styleRef?.description;
+    if (desc) return [`Art style: ${desc}`];
+    const base = sc && sc.prompt.toLowerCase().includes(styleOf(d).toLowerCase().slice(0, 18)) ? '' : (sc ? `Art style: ${styleOf(d)}` : styleOf(d));
+    return [base, d.settings?.styleRef ? REF_ONLY : ''];
+  };
+  async function describeStyle(ws, id) {
+    const p = await store.getProject(ws, id);
+    const ref = p.data?.settings?.styleRef;
+    if (!ref || ref.description) return ref?.description || null;
+    if (!(await store.getIntegration(ws, 'google_ai'))?.secretEnc) return null;
+    const r = await C.geminiJson(f, await key(ws, 'google_ai', 'Google AI'), {
+      system: 'Eres experto en estética visual. Describes estilos visuales para generadores de imágenes.\nResponde únicamente con un objeto JSON válido, sin texto adicional.',
+      prompt: 'Describe SOLO el estilo visual de esta imagen, en INGLÉS, de 30 a 60 palabras: técnica o medio (foto, 3D, acuarela, anime…), tipo de render, paleta de color, iluminación, textura, grano, contraste y época si se nota. NO describas lo que aparece (personas, objetos, lugar ni composición). Devuelve {"style": "..."}',
+      images: [{ mime: ref.mime, data: (await readFile(fileOf(id, ref.file))).toString('base64') }], maxTokens: 1000
+    });
+    const desc = String(r.data?.style || '').replace(/\s+/g, ' ').trim().slice(0, 600);
+    if (desc.length < 15) return null;
+    await store.updateProject(ws, id, { costDelta: tokenCost('gemini', r.usage) });
+    await patchData(ws, id, (d) => { if (d.settings?.styleRef?.v === ref.v) d.settings.styleRef.description = desc; return d; });
+    return desc;
+  }
+  const describeStyleSafe = (ws, id) => describeStyle(ws, id).catch((err) => { log.warn?.(`Estudio ${id} · estilo sin describir: ${err.message}`); return null; });
   // La escena va primero (el generador le da más peso a lo primero); el estilo y la referencia solo aportan el «look».
-  const fullPrompt = (d, sc) => [sc.prompt, sc.prompt.toLowerCase().includes(styleOf(d).toLowerCase().slice(0, 18)) ? '' : `Art style: ${styleOf(d)}`, d.settings?.styleRef ? 'Use the attached style reference image ONLY for its art style, color palette, lighting and texture; do not copy its subject, composition, people or objects' : '', usesCharacter(d, sc) ? 'The main character must look exactly like the character in the reference image.' : '', `Aspect ratio ${d.settings?.aspect || '16:9'}. No text, no letters, no logos, no watermarks.`]
+  const fullPrompt = (d, sc) => [sc.prompt, ...styleParts(d, sc), usesCharacter(d, sc) ? 'The main character must look exactly like the character in the reference image.' : '', `Aspect ratio ${d.settings?.aspect || '16:9'}. No text, no letters, no logos, no watermarks.`]
     .filter(Boolean).join('. ').replace(/\.\./g, '.');
 
   // ── Proyectos ───────────────────────────────────────────────────────────────
@@ -205,7 +233,9 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
       const body = await readJson(req, { max: 12 * 1024 * 1024 });
       if (body.remove) return view(ws, await patchData(ws, p.id, (d) => { delete d.settings[kind === 'style' ? 'styleRef' : 'character']; return d; }));
       const buf = Buffer.from(String(body.data || '').replace(/^data:[^,]+,/, ''), 'base64');
-      return view(ws, await saveRef(ws, p.id, kind, buf, kind === 'character' ? { name: String(body.name || p.data?.character?.name || '').slice(0, 60), source: 'manual' } : {}));
+      const saved = await saveRef(ws, p.id, kind, buf, kind === 'character' ? { name: String(body.name || p.data?.character?.name || '').slice(0, 60), source: 'manual' } : {});
+      if (kind === 'style') describeStyleSafe(ws, p.id); // en segundo plano: se convierte en texto para no copiar la imagen
+      return view(ws, saved);
     });
   }
   // Datos del personaje automático (nombre y descripción) editables por el equipo.
@@ -264,12 +294,13 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
     return task(ws, p, 'Escribiendo los prompts de las imágenes', async () => {
       const parts = parseOwnScript(script.text).scenes.map((s) => s.narration);
       if (parts.length < 2) throw new Error('El guion es muy corto para dividirlo en escenas.');
+      if (p.data?.settings?.styleRef) await describeStyleSafe(ws, p.id);
       const d0 = (await store.getProject(ws, p.id)).data;
       const manualChar = d0.settings?.character?.source === 'manual';
       const r = await claude(ws, p.id, {
         maxTokens: 12000,
         system: 'Eres director de arte. Decides si la historia necesita un personaje recurrente (un narrador, explorador o protagonista que aparezca en varias escenas, como en los canales de caricaturas) y escribes el prompt de UNA imagen por cada fragmento del guion, para un generador de imágenes (Nano Banana / Gemini).',
-        prompt: `Estilo visual de todo el video: ${styleOf(d0)}.${d0.settings?.styleRef ? ' Además hay una imagen de referencia de estilo que se adjunta a cada imagen.' : ''}\n` +
+        prompt: `Estilo visual de todo el video: ${d0.settings?.styleRef?.description || styleOf(d0)}.\n` +
           (manualChar ? `El equipo ya subió un personaje principal${d0.character?.name ? ` llamado ${d0.character.name}` : ''}: úsalo (needed: true).\n` : '') +
           `Título: ${script.title || ''}\n\nFragmentos (${parts.length}):\n${parts.map((t, i) => `${i + 1}. ${t}`).join('\n')}\n\n` +
           '1) "character": si un personaje recurrente hace la historia más atractiva y coherente, needed=true, un nombre corto en español y su descripción visual en INGLÉS (edad, complexión, cara, pelo, ropa, colores, accesorios), coherente con el estilo. Si el video funciona mejor sin personaje (solo animales, lugares u objetos), needed=false.\n' +
@@ -298,6 +329,7 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
     const b = await readJson(req);
     const scenes = p.data?.scenes || [];
     if (!scenes.length) throw new HttpError(400, 'Primero genera los prompts (paso 3).');
+    if (p.data?.settings?.styleRef && !p.data.settings.styleRef.description && await describeStyleSafe(ws, p.id)) p.data = (await store.getProject(ws, p.id)).data;
     const only = Array.isArray(b.scenes) ? b.scenes.map(Number).filter((n) => scenes[n - 1]) : null;
     const targets = (only || scenes.map((s) => s.n)).filter((n) => b.all || only || !scenes[n - 1].image);
     if (b.redoCharacter) {
@@ -523,7 +555,7 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
     return { stream: true };
   });
 
-  return { saveSceneImage, fullPrompt, usesCharacter, refsFor, needsCharacterImage, dirOf, fileOf, readdir };
+  return { saveSceneImage, fullPrompt, characterPrompt, describeStyleSafe, usesCharacter, refsFor, needsCharacterImage, dirOf, fileOf, readdir };
 }
 
 /** Paso en el que va el video (para la lista). */

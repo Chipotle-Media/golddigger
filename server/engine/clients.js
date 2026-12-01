@@ -228,7 +228,7 @@ export async function geminiTextModels(f, key) {
 }
 export const geminiTextModel = async (f, key) => (await geminiTextModels(f, key))[0];
 
-export async function geminiJson(f, key, { system, prompt, maxTokens = 8000, retryDelayMs = 2500 }) {
+export async function geminiJson(f, key, { system, prompt, images = [], maxTokens = 8000, retryDelayMs = 2500 }) {
   const models = await geminiTextModels(f, key);
   let last = null;
   for (let attempt = 0; attempt < Math.max(4, models.length); attempt++) {
@@ -236,7 +236,7 @@ export async function geminiJson(f, key, { system, prompt, maxTokens = 8000, ret
     try {
       const body = await json(await f(`${GEMINI}/models/${model}:generateContent`, {
         method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text: prompt }, ...images.map((im) => ({ inlineData: { mimeType: im.mime, data: im.data } }))] }],
           generationConfig: { responseMimeType: 'application/json', maxOutputTokens: Math.max(maxTokens, 8192), temperature: 0.8 } }),
         signal: T(240000)
       }), 'Gemini');

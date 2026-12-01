@@ -64,6 +64,7 @@ for (const [label, makeStore] of stores) test(`estudio de punta a punta (${label
       let out;
       if (/guionista/.test(sys)) { assert.match(msg, /Transcripción del video de referencia/); out = { title: 'Las 4 criaturas que nos ven como comida', text: guion, newFacts: ['Dato A', 'Dato B', 'Dato C'] }; }
       else if (/director de arte/.test(sys)) { const n = Number(/Fragmentos \((\d+)\)/.exec(msg)[1]); out = { character: { needed: true, name: 'Explorador', description: 'A short cheerful explorer with a safari hat and green vest' }, prompts: Array.from({ length: n }, (_, i) => (i === 1 ? `A polar bear on the ice, scene ${i + 1}` : `The main character in scene ${i + 1}, jungle, cinematic light`)) }; }
+      else if (/estilos visuales/.test(sys)) { assert.ok(body.contents[0].parts[1].inlineData.data, 'la imagen de estilo va a Gemini'); out = { style: 'Moody watercolor illustration, muted teal and amber palette, soft paper texture' }; }
       else if (/especialista en YouTube/.test(sys)) out = { title: 'Las 4 criaturas <que nos cazan>', description: 'Descripción.', tags: ['animales'] };
       if (gem) return json(200, { candidates: [{ content: { parts: [{ text: JSON.stringify(out) }] } }], usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 600 } });
       return json(200, { content: [{ type: 'text', text: JSON.stringify(out) }], usage: { input_tokens: 1000, output_tokens: 600 } });
@@ -155,19 +156,21 @@ for (const [label, makeStore] of stores) test(`estudio de punta a punta (${label
   for (;;) {
     const { job } = (await call('POST', '/api/extension/next', {}, extH)).data;
     if (!job) break;
-    if (job.scene > 0) assert.match(job.prompt, /^\S.*\. Art style: 3D animated cartoon, Pixar-like style/);
+    if (job.scene > 0) assert.match(job.prompt, auto ? /^\S.*\. Art style: Moody watercolor illustration/ : /^\S.*\. Art style: 3D animated cartoon, Pixar-like style/);
+    if (auto) assert.ok(!/style reference image/.test(job.prompt), 'con el estilo descrito ya no se adjunta la imagen: ' + job.scene + ' ' + job.prompt);
     const { refs } = (await call('GET', `/api/extension/jobs/${job.id}/refs`, undefined, extH)).data;
     if (job.scene === 0) {
       assert.match(job.prompt, /Character design: A short cheerful explorer/);
-      assert.deepEqual(refs.map((x) => x.kind), ['style']);
+      assert.deepEqual(refs.map((x) => x.kind), []);
+      assert.match(job.prompt, /Art style: Moody watercolor/);
       assert.equal(job.aspect, '1:1');
     } else if (job.scene === 2) {
       assert.equal(job.hasCharacter, false, 'el oso no lleva al personaje');
-      assert.deepEqual(refs.map((x) => x.kind), auto ? ['style'] : []);
+      assert.deepEqual(refs.map((x) => x.kind), []);
     } else {
       assert.match(job.prompt, /reference image/);
       assert.equal(job.hasCharacter, true);
-      assert.deepEqual(refs.map((x) => x.kind), auto ? ['style', 'character'] : ['character']);
+      assert.deepEqual(refs.map((x) => x.kind), ['character']);
       if (auto) assert.equal((await store.getProject(ws, id)).data.settings.character.source, 'auto');
     }
     if (first) { first = false; assert.equal((await call('POST', `/api/extension/jobs/${job.id}/result`, { error: 'Flow tardó', retry: true }, extH)).data.retry, true); continue; }
