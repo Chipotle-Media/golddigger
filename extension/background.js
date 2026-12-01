@@ -49,7 +49,18 @@ async function waitTab(tabId, test, ms = 30000) {
 
 async function flowTab() {
   const tabs = await chrome.tabs.query({ url: 'https://flow.google.com/project/*' });
-  if (tabs.length) return tabs[0];
+  if (tabs.length) {
+    let t = tabs[0];
+    // Chrome «duerme» las pestañas en segundo plano (ahorro de memoria): se recarga para que Flow vuelva a estar vivo.
+    if (t.discarded || t.status !== 'complete') { await chrome.tabs.reload(t.id); t = await waitTab(t.id, (x) => /\/project\//.test(x.url || '')); }
+    // Espera a que la barra de la petición exista.
+    for (let i = 0; i < 20; i++) { if (await inPage(t.id, () => Boolean(document.querySelector('.ProseMirror')))) return t; await sleep(750); }
+    await chrome.tabs.reload(t.id);
+    t = await waitTab(t.id, (x) => /\/project\//.test(x.url || ''));
+    for (let i = 0; i < 20; i++) { if (await inPage(t.id, () => Boolean(document.querySelector('.ProseMirror')))) return t; await sleep(750); }
+    const info = await inPage(t.id, pageInfo);
+    throw new Error(`El proyecto de Flow no cargó la barra para escribir. ${info.url} · ${info.buttons}`.slice(0, 450));
+  }
   await log('Abriendo un proyecto nuevo en Google Flow…');
   let tab = (await chrome.tabs.query({ url: 'https://flow.google.com/*' }))[0];
   if (!tab) tab = await chrome.tabs.create({ url: FLOW, active: false });
@@ -119,12 +130,38 @@ function findByText(texts) {
   const r = el.getBoundingClientRect();
   return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
 }
+/** Botón por el nombre de su ícono de Material (igual en cualquier idioma). `scope`: 'prompt' = barra de la petición, 'overlay' = diálogos. */
+function findByIcon(icons, scope) {
+  const ed = document.querySelector('.ProseMirror');
+  let root = document;
+  if (scope === 'overlay') root = document.querySelector('.cdk-overlay-container') || document;
+  if (scope === 'prompt' && ed) { let p = ed; for (let i = 0; i < 8 && p.parentElement; i++) { p = p.parentElement; if (p.querySelectorAll('button').length >= 3) break; } root = p; }
+  const btn = [...root.querySelectorAll('button')].find((b) => {
+    if (!b.offsetParent && scope !== 'any') return false;
+    const icon = (b.querySelector('mat-icon, i, .material-icons, .material-symbols-outlined, .google-symbols')?.textContent || '').trim();
+    return icons.includes(icon) || icons.includes((b.innerText || '').trim());
+  });
+  if (!btn) return null;
+  btn.scrollIntoView({ block: 'center' });
+  const rc = btn.getBoundingClientRect();
+  return { x: rc.x + rc.width / 2, y: rc.y + rc.height / 2 };
+}
+/** Botón de ajustes de la barra: el que muestra el modelo, la proporción (crop_…) y la cantidad (x1…x4). */
+function findSettings() {
+  const b = [...document.querySelectorAll('button')].find((e) => e.offsetParent && /crop_|x[1-4]\b/.test(e.innerText || '') && /x[1-4]/.test(e.innerText || ''));
+  if (!b) return null;
+  const rc = b.getBoundingClientRect();
+  return { x: rc.x + rc.width / 2, y: rc.y + rc.height / 2, text: b.innerText.replace(/\s+/g, ' ') };
+}
+function pageInfo() {
+  return { url: location.href, lang: document.documentElement.lang, buttons: [...document.querySelectorAll('button')].filter((b) => b.offsetParent).slice(0, 25).map((b) => `${b.getAttribute('aria-label') || ''}|${(b.innerText || '').replace(/\s+/g, ' ').slice(0, 30)}`).join(' ; ') };
+}
 function settingsSummary() {
-  const b = [...document.querySelectorAll('button')].find((e) => ['Activador de ajustes', 'Settings'].includes(e.getAttribute('aria-label')));
+  const b = [...document.querySelectorAll('button')].find((e) => e.offsetParent && /x[1-4]/.test(e.innerText || '') && /crop_|banana|imagen|image/i.test(e.innerText || ''));
   return b ? b.innerText.replace(/\s+/g, ' ') : null;
 }
 function overlayRadio(text) {
-  const el = [...document.querySelectorAll('.cdk-overlay-container button[role=radio]')].find((e) => e.innerText.replace(/\s+/g, ' ').trim().endsWith(text));
+  const el = [...document.querySelectorAll('.cdk-overlay-container button[role=radio]')].find((e) => { const t = e.innerText.replace(/\s+/g, ' ').trim(); return text === 'IMAGE' ? /^image\b/.test(t) : t.endsWith(text); });
   if (!el) return null;
   if (el.getAttribute('aria-checked') === 'true') return { checked: true };
   const r = el.getBoundingClientRect();
@@ -153,14 +190,15 @@ function armUpload(b64, mime, name) {
   return true;
 }
 function clickUpload() {
-  const b = [...document.querySelectorAll('button')].find((e) => ['Subir archivo multimedia', 'Upload media', 'Upload'].includes(e.getAttribute('aria-label')));
+  const ov = document.querySelector('.cdk-overlay-container') || document;
+  const b = [...ov.querySelectorAll('button')].find((e) => ['Subir archivo multimedia', 'Upload media', 'Upload'].includes(e.getAttribute('aria-label')) || (e.querySelector('mat-icon')?.textContent || '').trim() === 'upload');
   if (!b) return false;
   b.click();
   return true;
 }
 function chipCount() { return document.querySelectorAll('flow-ingredient-chip, .reference-ingredient-chip').length; }
 function closeDialog() {
-  const b = [...document.querySelectorAll('.cdk-overlay-container button')].find((e) => ['Cerrar', 'Close'].includes(e.getAttribute('aria-label')));
+  const b = [...document.querySelectorAll('.cdk-overlay-container button')].find((e) => ['Cerrar', 'Close'].includes(e.getAttribute('aria-label')) || (e.querySelector('mat-icon')?.textContent || '').trim() === 'close');
   if (!b) return null;
   const r = b.getBoundingClientRect();
   return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
@@ -193,11 +231,11 @@ async function fetchAsDataUrl(src) {
 async function ensureSettings(tabId, aspect) {
   const sum = await inPage(tabId, settingsSummary);
   if (sum && sum.includes('x1') && sum.includes(aspect === '9:16' ? '9_16' : '16_9') && !/videocam/.test(sum)) return;
-  const btn = await inPage(tabId, findByLabel, ['Activador de ajustes', 'Settings']);
-  if (!btn) throw new Error('No encontré los ajustes de Flow.');
+  const btn = (await inPage(tabId, findByLabel, ['Activador de ajustes', 'Settings', 'Settings trigger'])) || (await inPage(tabId, findSettings));
+  if (!btn) { const info = await inPage(tabId, pageInfo); throw new Error(`No encontré los ajustes de Flow. Botones: ${info.buttons}`.slice(0, 450)); }
   await click(tabId, btn);
-  await sleep(600);
-  for (const t of [['Imagen', 'Image'], [aspect], ['x1']]) {
+  await sleep(700);
+  for (const t of [['IMAGE'], [aspect], ['x1']]) {
     let pos = null;
     for (const v of t) { pos = await inPage(tabId, overlayRadio, v); if (pos) break; }
     if (pos && !pos.checked) await click(tabId, pos);
@@ -209,7 +247,7 @@ async function attachCharacter(tabId, job) {
   const ch = await api(`/api/extension/jobs/${job.id}/character`);
   const before = await inPage(tabId, chipCount);
   await inPage(tabId, armUpload, ch.data, ch.mime, ch.name);
-  const add = await inPage(tabId, findByLabel, ['Añadir ingredientes a ventana para peticiones', 'Add ingredients to prompt window', 'Add ingredients']);
+  const add = (await inPage(tabId, findByLabel, ['Añadir ingredientes a ventana para peticiones', 'Add ingredients to prompt window', 'Add ingredients'])) || (await inPage(tabId, findByIcon, ['add'], 'prompt'));
   if (!add) throw new Error('No encontré el botón para añadir el personaje en Flow.');
   await click(tabId, add);
   await sleep(1200);
@@ -239,7 +277,7 @@ async function runJob(job) {
     if (!(await inPage(tabId, typePrompt, job.prompt))) throw new Error('No pude escribir el prompt en Flow.');
     await log('Prompt escrito; iniciando generación');
     const before = await inPage(tabId, tileSources);
-    const go = await inPage(tabId, findByLabel, ['Iniciar generación', 'Start generation', 'Generate']);
+    const go = (await inPage(tabId, findByLabel, ['Iniciar generación', 'Start generation', 'Generate', 'Create'])) || (await inPage(tabId, findByIcon, ['arrow_forward'], 'prompt'));
     if (!go) throw new Error('No encontré el botón «Iniciar generación».');
     await click(tabId, go);
     const t0 = Date.now();
