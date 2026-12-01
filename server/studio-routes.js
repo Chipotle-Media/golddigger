@@ -76,12 +76,29 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
     const data = fn(structuredClone(cur.data || {}));
     return store.updateProject(ws, id, { data, ...extra });
   }
+  /** Texto con Claude; si Claude no tiene saldo o no está conectado, con Gemini (misma llave de Google AI). */
   async function claude(ws, id, { system, prompt, maxTokens = 8000 }) {
-    const k = await key(ws, 'anthropic', 'Claude (Anthropic)');
-    const r = await C.claudeJson(f, k, { system: `${system}\nResponde únicamente con un objeto JSON válido, sin texto adicional.`, prompt, maxTokens });
-    await store.updateProject(ws, id, { costDelta: tokenCost('anthropic', r.usage) });
+    const sys = `${system}\nResponde únicamente con un objeto JSON válido, sin texto adicional.`;
+    const has = async (prov) => Boolean((await store.getIntegration(ws, prov))?.secretEnc);
+    let claudeError = null;
+    if (await has('anthropic')) {
+      try {
+        const r = await C.claudeJson(f, await key(ws, 'anthropic', 'Claude'), { system: sys, prompt, maxTokens });
+        await store.updateProject(ws, id, { costDelta: tokenCost('anthropic', r.usage) });
+        await noteText(ws, id, 'Claude');
+        return r.data;
+      } catch (err) {
+        if (!/credit|saldo|billing|balance|401|403|invalid x-api-key|overloaded/i.test(`${err.message} ${err.status}`)) throw err;
+        claudeError = err.message;
+      }
+    }
+    if (!(await has('google_ai'))) throw new HttpError(409, claudeError ? `${claudeError} Recarga saldo en console.anthropic.com o conecta Google AI.` : 'Conecta Claude o Google AI en Conexiones.');
+    const r = await C.geminiJson(f, await key(ws, 'google_ai', 'Google AI'), { system: sys, prompt, maxTokens });
+    await store.updateProject(ws, id, { costDelta: tokenCost('gemini', r.usage) });
+    await noteText(ws, id, claudeError ? 'Gemini (Claude sin saldo)' : 'Gemini');
     return r.data;
   }
+  const noteText = (ws, id, who) => patchData(ws, id, (d) => { d.textModel = who; return d; });
   const styleOf = (d) => (d.settings?.style === 'Personalizado' ? (d.settings?.customStyle || '') : STYLE_EN[d.settings?.style] || STYLE_EN['Caricatura 3D estilo Pixar']);
   const fullPrompt = (d, sc) => [styleOf(d), sc.prompt, d.settings?.character ? 'The main character must look exactly like the character in the reference image.' : '', `Aspect ratio ${d.settings?.aspect || '16:9'}. No text, no letters, no logos, no watermarks.`]
     .filter(Boolean).join('. ').replace(/\.\./g, '.');

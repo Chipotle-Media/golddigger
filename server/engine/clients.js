@@ -217,6 +217,28 @@ export async function stockClip(f, { provider, key, query, out, minSeconds = 5 }
   return true;
 }
 
+// ── Gemini texto ───────────────────────────────────────────────────────────────
+/** Modelo de texto de Gemini: el «flash» más nuevo (barato y rápido). */
+export async function geminiTextModel(f, key) {
+  const all = (await geminiModels(f, key).catch(() => [])).map((n) => n.replace(/^models\//, ''))
+    .filter((n) => /^gemini-/.test(n) && /flash/.test(n) && !/image|tts|audio|live|embed|thinking|exp|lite/.test(n));
+  const ver = (n) => Number(/gemini-(\d+(?:\.\d+)?)/.exec(n)?.[1]) || 0;
+  return all.sort((a, b) => ver(b) - ver(a) || (/preview/.test(a) ? 1 : 0) - (/preview/.test(b) ? 1 : 0))[0] || 'gemini-2.5-flash';
+}
+
+export async function geminiJson(f, key, { system, prompt, maxTokens = 8000 }) {
+  const model = await geminiTextModel(f, key);
+  const body = await json(await f(`${GEMINI}/models/${model}:generateContent`, {
+    method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: { responseMimeType: 'application/json', maxOutputTokens: Math.max(maxTokens, 8192), temperature: 0.8 } }),
+    signal: T(240000)
+  }), 'Gemini');
+  const text = (body.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+  if (!text) throw new ProviderError(`Gemini no devolvió texto${body.candidates?.[0]?.finishReason ? ' (' + body.candidates[0].finishReason + ')' : ''}.`, { retryable: true });
+  return { data: parseJson(text), usage: { input: body.usageMetadata?.promptTokenCount || 0, output: body.usageMetadata?.candidatesTokenCount || 0 }, model };
+}
+
 // ── Gemini Imágenes ────────────────────────────────────────────────────────────
 /** Modelo de imágenes de Gemini disponible para la llave; prefiere los que aceptan varias referencias. */
 export async function geminiImageModel(f, key) {

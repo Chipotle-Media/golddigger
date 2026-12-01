@@ -4,6 +4,7 @@
  */
 export const PRICES = {
   claude: { input: 3 / 1e6, output: 15 / 1e6 },
+  gemini: { input: 0.3 / 1e6, output: 2.5 / 1e6 },
   openaiText: { input: 2.5 / 1e6, output: 10 / 1e6 },
   elevenSpeechPerChar: 0.00018,
   openaiSpeechPerChar: 0.000015,
@@ -26,7 +27,7 @@ export function veoRate(settings = {}) {
 }
 
 export const tokenCost = (provider, usage) => {
-  const p = provider === 'anthropic' ? PRICES.claude : PRICES.openaiText;
+  const p = provider === 'anthropic' ? PRICES.claude : provider === 'gemini' ? PRICES.gemini : PRICES.openaiText;
   return usage.input * p.input + usage.output * p.output;
 };
 

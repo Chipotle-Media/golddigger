@@ -44,6 +44,7 @@ for (const [label, makeStore] of stores) test(`estudio de punta a punta (${label
   const img = await readFile(path.join(tmp, 'img.png'));
 
   const calls = [];
+  const noCredit = label === 'postgres';
   const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   const transcript = Array.from({ length: 8 }, (_, i) => `En el planeta todavía quedan animales que cazan personas y el número ${i + 1} vive donde nadie lo espera.`).join(' ');
   const guion = 'Hay criaturas que nos miran como presa. Y no son de película. La primera vive en los manglares de la India y nada mejor que cualquier atleta.\n\n' +
@@ -53,13 +54,18 @@ for (const [label, makeStore] of stores) test(`estudio de punta a punta (${label
     const u = new URL(url);
     calls.push(`${opts.method || 'GET'} ${u.host}${u.pathname}`);
     if (u.host === 'api.anthropic.com' && u.pathname === '/v1/models') return json(200, { data: [{ id: 'claude-sonnet-prueba' }] });
-    if (u.host === 'api.anthropic.com' && u.pathname === '/v1/messages') {
+    const gem = u.host === 'generativelanguage.googleapis.com' && u.pathname.endsWith(':generateContent');
+    if (u.host === 'generativelanguage.googleapis.com' && u.pathname === '/v1beta/models') return json(200, { models: [{ name: 'models/gemini-2.5-flash' }, { name: 'models/gemini-3.1-flash' }, { name: 'models/gemini-3.1-flash-image' }] });
+    if (u.host === 'api.anthropic.com' && u.pathname === '/v1/messages' && noCredit) return json(400, { type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' } });
+    if ((u.host === 'api.anthropic.com' && u.pathname === '/v1/messages') || gem) {
       const body = JSON.parse(opts.body);
-      const sys = body.system, msg = body.messages[0].content;
+      if (gem) assert.match(u.pathname, /gemini-3\.1-flash:generateContent/);
+      const sys = gem ? body.systemInstruction.parts[0].text : body.system, msg = gem ? body.contents[0].parts[0].text : body.messages[0].content;
       let out;
       if (/guionista/.test(sys)) { assert.match(msg, /Transcripción del video de referencia/); out = { title: 'Las 4 criaturas que nos ven como comida', text: guion, newFacts: ['Dato A', 'Dato B', 'Dato C'] }; }
       else if (/director de arte/.test(sys)) { const n = Number(/Fragmentos \((\d+)\)/.exec(msg)[1]); assert.match(msg, /main character/); out = { prompts: Array.from({ length: n }, (_, i) => `The main character in scene ${i + 1}, jungle, cinematic light`) }; }
       else if (/especialista en YouTube/.test(sys)) out = { title: 'Las 4 criaturas <que nos cazan>', description: 'Descripción.', tags: ['animales'] };
+      if (gem) return json(200, { candidates: [{ content: { parts: [{ text: JSON.stringify(out) }] } }], usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 600 } });
       return json(200, { content: [{ type: 'text', text: JSON.stringify(out) }], usage: { input_tokens: 1000, output_tokens: 600 } });
     }
     if (u.host === 'api.elevenlabs.io' && u.pathname === '/v1/voices') return json(200, { voices: [{ voice_id: 'voz12345', name: 'Mateo', category: 'premade', labels: { accent: 'mexicano' }, preview_url: 'https://x/p.mp3' }] });
@@ -86,7 +92,7 @@ for (const [label, makeStore] of stores) test(`estudio de punta a punta (${label
   const vault = createVault({ key: randomBytes(32) });
   await store.createUser({ email: 'ana@example.com', name: 'Ana', passwordHash: await hashPassword('contrasena-segura'), workspaceName: 'Panel' });
   const ws = (await store.listWorkspaces())[0].id;
-  for (const [prov, key] of [['anthropic', 'sk-ant'], ['elevenlabs', 'sk-el']]) await store.saveIntegration(ws, prov, { secretEnc: vault.encrypt(key), secretHint: '••', userId: 1 });
+  for (const [prov, key] of [['anthropic', 'sk-ant'], ['elevenlabs', 'sk-el'], ['google_ai', 'AIza']]) await store.saveIntegration(ws, prov, { secretEnc: vault.encrypt(key), secretHint: '••', userId: 1 });
   await store.saveIntegration(ws, 'google_oauth', { config: { clientId: 'x.apps.googleusercontent.com' }, secretEnc: vault.encrypt('s'), secretHint: '••', userId: 1 });
   const channel = await store.connectChannel(ws, { externalId: 'UC1', name: 'Archivo Innombrable', handle: '@a', thumbnailUrl: null, metrics: {}, userId: 1, oauthEnc: vault.encrypt(JSON.stringify({ refreshToken: 'rt', accessToken: 'old', expiresAt: 0 })) });
 
@@ -118,6 +124,7 @@ for (const [label, makeStore] of stores) test(`estudio de punta a punta (${label
   assert.equal(v.project.status, 'idle', v.project.error);
   assert.equal(v.project.title, 'Las 4 criaturas que nos ven como comida');
   assert.equal(v.project.data.script.similarity, 0);
+  assert.equal(v.project.data.textModel, noCredit ? 'Gemini (Claude sin saldo)' : 'Claude');
 
   // Personaje de referencia (antes de los prompts, para que los mencione)
   assert.equal((await call('POST', `/api/studio/projects/${id}/character`, { data: 'no-es-imagen' })).status, 400);
@@ -180,7 +187,7 @@ for (const [label, makeStore] of stores) test(`estudio de punta a punta (${label
   v = await idle(id);
   assert.equal(v.project.status, 'idle', v.project.error);
   assert.equal(v.project.data.youtube.url, 'https://youtu.be/vid-9');
-  assert.equal(calls.filter((c) => c.includes('generativelanguage')).length, 0, 'sin costo de imágenes por API');
+  assert.equal(calls.filter((c) => /generativelanguage.*(image|interactions)/.test(c)).length, 0, 'sin costo de imágenes por API');
 
   // Descarga de la extensión
   const zip = await fetch(`${base}/api/extension/download`, { headers: { Cookie: cookie } });
