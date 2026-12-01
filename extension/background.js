@@ -403,9 +403,10 @@ async function selfUpdate() {
     const { version } = await api('/api/extension/version');
     const mine = chrome.runtime.getManifest().version;
     if (!newer(version, mine)) return false;
-    const { reloadTried } = await chrome.storage.local.get('reloadTried');
-    if (reloadTried === version) return false; // los archivos de la carpeta todavía no se actualizaron
-    await chrome.storage.local.set({ reloadTried: version });
+    const { reloadTried = {} } = await chrome.storage.local.get('reloadTried');
+    // Si los archivos de la carpeta aún no se actualizaron, se reintenta cada 10 minutos (no en cada vuelta).
+    if (reloadTried.version === version && Date.now() - (reloadTried.at || 0) < 10 * 60 * 1000) return false;
+    await chrome.storage.local.set({ reloadTried: { version, at: Date.now() } });
     await log(`Recargando para pasar de ${mine} a ${version}…`);
     chrome.runtime.reload();
     return true;
@@ -425,6 +426,7 @@ async function tick() {
       if (!job) { await setStatus('Esperando trabajos de Golddigger…'); break; }
       await runJob(job);
       if (!(await cfg()).running) break;
+      if (await selfUpdate()) return; // versión nueva disponible: se recarga entre una imagen y otra
     }
   } catch (err) {
     await setStatus(`Error: ${err.message}`);

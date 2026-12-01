@@ -377,12 +377,16 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
       }
       const total = await M.duration(fileOf(p.id, 'voice.mp3'));
       let music = null;
-      if (d.settings?.music) {
+      const kept = fileOf(p.id, 'music.mp3');
+      // La música se genera una sola vez por video (si cambia la voz se vuelve a generar) para no gastar créditos en cada armado.
+      if (d.settings?.music && d.music?.voiceV === d.voice.v && await exists(kept)) music = kept;
+      else if (d.settings?.music) {
         try {
           const k = await key(ws, 'elevenlabs', 'ElevenLabs');
-          music = path.join(work, 'music.mp3');
+          music = kept;
           await C.elevenMusic(f, k, { prompt: `Soft instrumental background music for a YouTube video titled "${d.script?.title || p.title}". No vocals.`, seconds: Math.min(total + 2, 600), out: music });
           await store.updateProject(ws, p.id, { costDelta: (total / 60) * PRICES.elevenMusicPerMinute });
+          await patchData(ws, p.id, (x) => { x.music = { voiceV: d.voice.v }; return x; });
         } catch (err) { music = null; log.error?.('Música:', err.message); }
       }
       await M.assemble({ segments: segs, narrations: [fileOf(p.id, 'voice.mp3')], durations: [d.scenes.reduce((a, s) => a + Math.max(1, s.seconds || 4), 0)], music, out: fileOf(p.id, 'video.mp4'), workDir: work });
