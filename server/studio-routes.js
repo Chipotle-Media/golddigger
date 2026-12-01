@@ -48,13 +48,24 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
     if (!it?.secretEnc || !vault) throw new HttpError(409, `Conecta ${label} en Conexiones.`);
     return vault.decrypt(it.secretEnc);
   }
+  /**
+   * Etiqueta de YouTube «contenido alterado o sintético». YouTube la exige cuando lo generado parece real (foto, documental);
+   * no hace falta en caricatura, anime o acuarela. Por defecto se decide por el estilo; el equipo puede cambiarla en el paso 7.
+   */
+  const realisticLook = (d) => {
+    const st = d?.settings?.style;
+    if (['Realista cinematográfico', 'Documental histórico'].includes(st)) return true;
+    const txt = `${d?.settings?.styleRef?.description || ''} ${st === 'Personalizado' ? d?.settings?.customStyle || '' : ''}`;
+    return /photo|realis|cinematic|documentary|film grain|footage|live[- ]action|fotogr|realista|documental/i.test(txt);
+  };
+  const aiLabelOf = (d) => (typeof d?.settings?.aiLabel === 'boolean' ? d.settings.aiLabel : realisticLook(d));
   async function view(ws, p) {
     const jobs = await store.listFlowJobs(ws, p.id);
     const tokens = await store.listExtensionTokens(ws);
     const seen = tokens.map((t) => t.lastSeen).filter(Boolean).sort().at(-1) || null;
     return { project: { ...p, data: publicData(p.data) }, jobs: jobs.map((j) => ({ id: j.id, scene: j.scene, status: j.status, error: j.error, attempts: j.attempts })), extension: { paired: tokens.length > 0, lastSeen: seen } };
   }
-  const publicData = (d) => ({ ...d, reference: d.reference ? { ...d.reference, transcript: d.reference.transcript } : null });
+  const publicData = (d) => ({ ...d, aiLabel: aiLabelOf(d), aiLabelAuto: realisticLook(d), reference: d.reference ? { ...d.reference, transcript: d.reference.transcript } : null });
 
   /** Tarea en segundo plano: el video queda «trabajando» y la pantalla consulta el avance. */
   async function task(ws, p, name, fn) {
@@ -494,9 +505,11 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
   });
 
   // ── 7. YouTube (privado) ────────────────────────────────────────────────────
-  route('POST', '/api/studio/projects/:id/publish', async ({ params, session }) => {
+  route('POST', '/api/studio/projects/:id/publish', async ({ req, params, session }) => {
     const ws = session.workspace.id;
-    const p = await projectOf(ws, params.id);
+    let p = await projectOf(ws, params.id);
+    const pb = await readJson(req).catch(() => ({}));
+    if (typeof pb.aiLabel === 'boolean') p = await patchData(ws, p.id, (d) => { d.settings = { ...(d.settings || {}), aiLabel: pb.aiLabel }; return d; });
     if (!p.data?.video?.file) throw new HttpError(400, 'Primero arma el video (paso 6).');
     if (!p.channelId) throw new HttpError(400, 'Elige el canal de YouTube del video.');
     const oauth = await store.getChannelOAuth(ws, p.channelId);
@@ -519,7 +532,7 @@ export function registerStudioRoutes(route, { store, vault, fetchImpl, dataDir, 
       const buf = await readFile(fileOf(p.id, 'video.mp4'));
       const video = await yt.uploadVideo(f, tokens.accessToken, { file: buf, size: buf.length, metadata: {
         snippet: { title: meta.title, description: meta.description, tags: meta.tags, categoryId: '27', defaultLanguage: 'es', defaultAudioLanguage: 'es' },
-        status: { privacyStatus: 'private', selfDeclaredMadeForKids: false, containsSyntheticMedia: true, embeddable: true }
+        status: { privacyStatus: 'private', selfDeclaredMadeForKids: false, containsSyntheticMedia: aiLabelOf(d), embeddable: true }
       } });
       const notes = [];
       try { await yt.setThumbnail(f, tokens.accessToken, { videoId: video.id, image: await readFile(fileOf(p.id, 'thumb.jpg')) }); } catch (e) { notes.push(`Miniatura: ${e.message}`); }

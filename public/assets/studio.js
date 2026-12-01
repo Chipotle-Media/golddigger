@@ -178,6 +178,8 @@
     ${d.youtube ? `<div class="gd-callout"><strong>Subido en privado</strong><p><a href="${esc(d.youtube.url)}" target="_blank" rel="noopener noreferrer">${esc(d.youtube.url)}</a></p>${(d.youtube.notes || []).map((n) => `<p class="gd-note">${esc(n)}</p>`).join('')}</div>` : ''}
     <p class="gd-note">Canal: ${ch ? esc(ch.name) + (ch.connected ? '' : ' (sin conectar con YouTube)') : 'elige el canal arriba'}</p>
     ${d.meta ? `<p class="gd-note">Título: ${esc(d.meta.title)}</p>` : ''}
+    <label class="gd-check" style="margin-top:12px"><input type="checkbox" id="st-ailabel" ${d.aiLabel ? 'checked' : ''}> Declarar a YouTube «contenido alterado o sintético»</label>
+    <p class="gd-note">YouTube lo pide cuando las imágenes generadas parecen reales (fotos, documental, realista). En caricatura, anime o acuarela no hace falta. ${d.aiLabelAuto ? 'Este video tiene estilo realista: te recomendamos dejarlo marcado.' : 'Este video no tiene estilo realista, así que puede ir sin marcar.'} Declararlo no limita el alcance ni la monetización; YouTube también puede ponerlo por su cuenta si lo detecta.</p>
     <div class="gd-flex" style="margin-top:12px"><button class="gd-action" type="button" data-act="st-publish" ${busy() || !d.video || !ch?.connected ? 'disabled' : ''}>${d.youtube ? 'Subir otra vez' : 'Subir a YouTube (privado)'}</button></div>`; };
 
   // ── Extensión ───────────────────────────────────────────────────────────────
@@ -231,7 +233,7 @@
     else if (a === 'st-charadd') act(() => gd.api.put(`/api/studio/projects/${pid()}/character-info`, { needed: true, name: 'Protagonista', description: 'A friendly narrator character that fits the story' }));
     else if (a === 'st-voice') { const v = document.getElementById('st-voice')?.value; if (v && v !== cur.project.data.settings?.voiceId) await patchP({ settings: { voiceId: v } }).catch(() => {}); act(() => gd.api.post(`/api/studio/projects/${pid()}/voice`, {})); }
     else if (a === 'st-render') { await patchP({ settings: { music: document.getElementById('st-music').checked } }).catch(() => {}); act(() => gd.api.post(`/api/studio/projects/${pid()}/render`, {})); }
-    else if (a === 'st-publish') { if (confirm('Se subirá el video a YouTube en privado. ¿Continuar?')) act(() => gd.api.post(`/api/studio/projects/${pid()}/publish`, {})); }
+    else if (a === 'st-publish') { if (confirm('Se subirá el video a YouTube en privado. ¿Continuar?')) act(() => gd.api.post(`/api/studio/projects/${pid()}/publish`, { aiLabel: Boolean(document.getElementById('st-ailabel')?.checked) })); }
     else if (a === 'st-ext') extModal();
     else if (a === 'st-token-new') { try { const r = await gd.api.post('/api/extension/tokens', { label: 'Chrome' }); extModal(r.token); } catch (err) { gd.notify(err.message); } }
     else if (a === 'st-token-del') { if (confirm('¿Revocar esta llave? La extensión que la use dejará de funcionar.')) { await gd.api.del(`/api/extension/tokens/${arg}`).catch(() => {}); extModal(); } }

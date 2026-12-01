@@ -50,6 +50,7 @@ for (const [label, makeStore] of stores) test(`estudio de punta a punta (${label
   const guion = 'Hay criaturas que nos miran como presa. Y no son de película. La primera vive en los manglares de la India y nada mejor que cualquier atleta.\n\n' +
     'La segunda aparece en los ríos de África cuando baja el agua. Dicen que espera días sin moverse. La tercera caza de noche en los bosques de Rusia y casi nadie la ha visto. ' +
     'La última es la más pequeña de todas, pero la más peligrosa, porque nadie le teme. ¿Cuál de ellas te daría más miedo encontrar?';
+  let synthetic = null;
   async function f(url, opts = {}) {
     const u = new URL(url);
     calls.push(`${opts.method || 'GET'} ${u.host}${u.pathname}`);
@@ -80,6 +81,7 @@ for (const [label, makeStore] of stores) test(`estudio de punta a punta (${label
     if (u.host === 'www.googleapis.com' && u.pathname === '/upload/youtube/v3/videos') {
       const meta = JSON.parse(opts.body);
       assert.equal(meta.status.privacyStatus, 'private');
+      synthetic = meta.status.containsSyntheticMedia;
       assert.ok(!/[<>]/.test(meta.snippet.title));
       return new Response('', { status: 200, headers: { Location: 'https://upload.example/s' } });
     }
@@ -200,10 +202,12 @@ for (const [label, makeStore] of stores) test(`estudio de punta a punta (${label
   assert.ok(await hasAudio(mp4));
 
   // 7. YouTube
-  await call('POST', `/api/studio/projects/${id}/publish`, {});
+  await call('POST', `/api/studio/projects/${id}/publish`, noCredit ? { aiLabel: true } : {});
   v = await idle(id);
   assert.equal(v.project.status, 'idle', v.project.error);
   assert.equal(v.project.data.youtube.url, 'https://youtu.be/vid-9');
+  assert.equal(synthetic, noCredit, 'la etiqueta de IA de YouTube se decide por el estilo o por lo que marque el equipo');
+  assert.equal(v.project.data.aiLabelAuto, false, 'caricatura/acuarela: no es realista');
   assert.equal(calls.filter((c) => /generativelanguage.*(image|interactions)/.test(c)).length, 0, 'sin costo de imágenes por API');
 
   // Descarga de la extensión
