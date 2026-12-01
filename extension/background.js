@@ -153,8 +153,21 @@ function findSettings() {
   const rc = b.getBoundingClientRect();
   return { x: rc.x + rc.width / 2, y: rc.y + rc.height / 2, text: b.innerText.replace(/\s+/g, ' ') };
 }
+/** Interruptor «Agente de Flow»: si está encendido, Flow oculta los ajustes de imagen. */
+function agentSwitchOn() {
+  const b = document.querySelector('flow-agent-mode-switch button[aria-pressed="true"]');
+  if (!b || !b.offsetParent) return null;
+  const rc = b.getBoundingClientRect();
+  return { x: rc.x + rc.width / 2, y: rc.y + rc.height / 2 };
+}
+function settingsButton() {
+  const b = document.querySelector('button.settings-trigger-button:not([hidden])');
+  if (!b || !b.offsetParent) return null;
+  const rc = b.getBoundingClientRect();
+  return { x: rc.x + rc.width / 2, y: rc.y + rc.height / 2 };
+}
 function pageInfo() {
-  return { url: location.href, lang: document.documentElement.lang, buttons: [...document.querySelectorAll('button')].filter((b) => b.offsetParent).slice(0, 25).map((b) => `${b.getAttribute('aria-label') || ''}|${(b.innerText || '').replace(/\s+/g, ' ').slice(0, 30)}`).join(' ; ') };
+  return { url: location.href, lang: document.documentElement.lang, buttons: [...document.querySelectorAll('button')].filter((b) => b.offsetParent).slice(-14).map((b) => `${b.getAttribute('aria-label') || ''}|${(b.innerText || '').replace(/\s+/g, ' ').slice(0, 30)}`).join(' ; ') };
 }
 function settingsSummary() {
   const b = [...document.querySelectorAll('button')].find((e) => e.offsetParent && /x[1-4]/.test(e.innerText || '') && /crop_|banana|imagen|image/i.test(e.innerText || ''));
@@ -196,6 +209,33 @@ function clickUpload() {
   b.click();
   return true;
 }
+/** Sube el personaje a la biblioteca del proyecto soltándolo sobre la barra (Flow acepta arrastrar y soltar). */
+function dropUpload(b64, mime, name) {
+  if ([...document.querySelectorAll('flow-grid-tile-container')].some((t) => t.getAttribute('aria-label') === name)) return 'ya estaba';
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const dt = new DataTransfer();
+  dt.items.add(new File([bytes], name, { type: mime }));
+  const target = document.querySelector('flow-base-prompt-box') || document.querySelector('.ProseMirror')?.closest('div');
+  if (!target) return null;
+  for (const t of ['dragenter', 'dragover', 'drop']) target.dispatchEvent(new DragEvent(t, { bubbles: true, cancelable: true, dataTransfer: dt }));
+  return 'subido';
+}
+function inLibrary(name) { return [...document.querySelectorAll('flow-grid-tile-container')].some((t) => t.getAttribute('aria-label') === name); }
+function openPicker() {
+  const b = [...document.querySelectorAll('button')].find((e) => ['Añadir ingredientes a ventana para peticiones', 'Add ingredients to prompt window', 'Add ingredients'].includes(e.getAttribute('aria-label')));
+  if (!b) return false;
+  if (b.getAttribute('aria-expanded') !== 'true') b.click();
+  return true;
+}
+function pickOption(name) {
+  const o = [...document.querySelectorAll('.cdk-overlay-container button[role=option]')].find((x) => (x.innerText || '').includes(name));
+  if (!o) return document.querySelectorAll('.cdk-overlay-container button[role=option]').length ? 'sin-opcion' : 'sin-lista';
+  o.click();
+  return 'ok';
+}
+function clearChips() { for (const b of [...document.querySelectorAll('flow-ingredient-chip button')].filter((x) => x.innerText.trim() === 'cancel')) b.click(); return true; }
 function chipCount() { return document.querySelectorAll('flow-ingredient-chip, .reference-ingredient-chip').length; }
 function closeDialog() {
   const b = [...document.querySelectorAll('.cdk-overlay-container button')].find((e) => ['Cerrar', 'Close'].includes(e.getAttribute('aria-label')) || (e.querySelector('mat-icon')?.textContent || '').trim() === 'close');
@@ -229,9 +269,17 @@ async function fetchAsDataUrl(src) {
 
 // ── Un trabajo ────────────────────────────────────────────────────────────────
 async function ensureSettings(tabId, aspect) {
+  // La versión nueva de Flow trae el «Agente de Flow» encendido: se apaga para usar el modo de imagen directo.
+  const agent = await inPage(tabId, agentSwitchOn);
+  if (agent) {
+    await click(tabId, agent);
+    for (let i = 0; i < 10 && (await inPage(tabId, agentSwitchOn)); i++) await sleep(400);
+    await log('«Agente de Flow» apagado para generar imágenes directas');
+    await sleep(800);
+  }
   const sum = await inPage(tabId, settingsSummary);
   if (sum && sum.includes('x1') && sum.includes(aspect === '9:16' ? '9_16' : '16_9') && !/videocam/.test(sum)) return;
-  const btn = (await inPage(tabId, findByLabel, ['Activador de ajustes', 'Settings', 'Settings trigger'])) || (await inPage(tabId, findSettings));
+  const btn = (await inPage(tabId, settingsButton)) || (await inPage(tabId, findByLabel, ['Activador de ajustes', 'Settings', 'Settings trigger'])) || (await inPage(tabId, findSettings));
   if (!btn) { const info = await inPage(tabId, pageInfo); throw new Error(`No encontré los ajustes de Flow. Botones: ${info.buttons}`.slice(0, 450)); }
   await click(tabId, btn);
   await sleep(700);
@@ -245,7 +293,23 @@ async function ensureSettings(tabId, aspect) {
 
 async function attachCharacter(tabId, job) {
   const ch = await api(`/api/extension/jobs/${job.id}/character`);
+  await inPage(tabId, clearChips);
+  await sleep(300);
   const before = await inPage(tabId, chipCount);
+  // Versión nueva de Flow: subir a la biblioteca (soltando el archivo) y elegirlo en la lista de ingredientes.
+  if (!(await inPage(tabId, inLibrary, ch.name))) {
+    await inPage(tabId, dropUpload, ch.data, ch.mime, ch.name);
+    for (let i = 0; i < 30 && !(await inPage(tabId, inLibrary, ch.name)); i++) await sleep(1000);
+  }
+  if (await inPage(tabId, inLibrary, ch.name)) {
+    await inPage(tabId, openPicker);
+    let res = 'sin-lista';
+    for (let i = 0; i < 8 && res === 'sin-lista'; i++) { await sleep(600); res = await inPage(tabId, pickOption, ch.name); }
+    for (let i = 0; i < 10 && (await inPage(tabId, chipCount)) <= before; i++) await sleep(500);
+    if ((await inPage(tabId, chipCount)) > before) return;
+    await pressEscape(tabId);
+  }
+  // Versión anterior de Flow: botón «Subir archivo multimedia» del diálogo de ingredientes.
   await inPage(tabId, armUpload, ch.data, ch.mime, ch.name);
   const add = (await inPage(tabId, findByLabel, ['Añadir ingredientes a ventana para peticiones', 'Add ingredients to prompt window', 'Add ingredients'])) || (await inPage(tabId, findByIcon, ['add'], 'prompt'));
   if (!add) throw new Error('No encontré el botón para añadir el personaje en Flow.');
