@@ -374,10 +374,27 @@ async function runJob(job) {
   }
 }
 
+const newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
+/** Si en Golddigger hay una versión más nueva, se recarga la extensión (lee de nuevo sus archivos de la carpeta). */
+async function selfUpdate() {
+  try {
+    const { version } = await api('/api/extension/version');
+    const mine = chrome.runtime.getManifest().version;
+    if (!newer(version, mine)) return false;
+    const { reloadTried } = await chrome.storage.local.get('reloadTried');
+    if (reloadTried === version) return false; // los archivos de la carpeta todavía no se actualizaron
+    await chrome.storage.local.set({ reloadTried: version });
+    await log(`Recargando para pasar de ${mine} a ${version}…`);
+    chrome.runtime.reload();
+    return true;
+  } catch { return false; }
+}
+
 async function tick() {
   if (state.busy) return;
   const c = await cfg();
   if (!c.running || !c.token) return;
+  if (await selfUpdate()) return;
   state.busy = true;
   stayAwake(true);
   try {

@@ -56,6 +56,12 @@ export function registerExtensionRoutes(route, { store, dataDir, studio, HttpErr
     logs.set(t.workspaceId, list.slice(0, 150));
     return { ok: true };
   }, ext);
+  // Versión publicada de la extensión: si la instalada es más vieja y sus archivos ya se actualizaron en disco, se recarga sola.
+  route('GET', '/api/extension/version', async ({ req }) => {
+    await auth(req);
+    const m = JSON.parse(await readFile(new URL('manifest.json', EXT_DIR), 'utf8'));
+    return { version: m.version };
+  }, ext);
   route('GET', '/api/extension/ping', async ({ req }) => {
     const t = await auth(req);
     const ws = (await store.listWorkspaces()).find((w) => w.id === t.workspaceId);
